@@ -266,3 +266,26 @@ test('extension release builds production Core once from the tag before packagin
   assert.ok(!release.includes('DAMBI_ALLOW_INSECURE_REGISTRY'));
   assert.match(release, /test "\$\{DAMBI_REQUIRE_BUNDLE_SIGNATURE\}" = "true"/);
 });
+
+test('Core release verifies and publishes the same isolated tarball without rebuilding', () => {
+  const release = readFileSync(new URL('../../.github/workflows/core-release.yml', import.meta.url), 'utf8');
+  const [verify, publish] = release.split('\n  publish:\n');
+  assert.match(verify, /sdk:verify:isolated -- --ci-prepare/);
+  assert.match(verify, /sdk:verify:isolated -- --ci-verify/);
+  assert.match(step(verify, 'Preserve the verified isolated package'),
+    /name: core-release-package[\s\S]*dambi-sdk-isolated\/artifacts\/\*\.tgz[\s\S]*if-no-files-found: error/);
+  assert.match(publish, /needs: verify/);
+  assert.match(step(publish, 'Download the verified isolated package'), /name: core-release-package/);
+  assert.doesNotMatch(publish, /(?:npm|yarn) (?:pack|.*build)|cargo |wasm-pack/);
+  assert.match(step(publish, 'Select the release candidate'), /\$\{#packages\[@\]\} -ne 1/);
+  const consume = step(publish, 'Verify the release tarball (Node + types + Chromium)');
+  const send = step(publish, 'Publish the verified tarball');
+  for (const text of [consume, send]) {
+    assert.match(text, /CORE_RELEASE_TARBALL: \$\{\{ steps\.package\.outputs\.tarball \}\}/);
+    assert.match(text, /"\$CORE_RELEASE_TARBALL"/);
+    assert.doesNotMatch(text, /continue-on-error|if:.*always/);
+  }
+  assert.ok(publish.indexOf(consume) < publish.indexOf(send));
+  assert.match(verify, /GITHUB_REF_NAME/);
+  assert.match(publish, /id-token: write/);
+});

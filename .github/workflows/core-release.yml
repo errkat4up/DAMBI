@@ -8,9 +8,8 @@
 #
 # Gates, in order: the tag matches packages/core/package.json, the version is not
 # already on npm, the SDK source-isolation check passes (same as CI's `core`
-# job), and the in-repo build passes types + runtime + adapter tests. Node and
-# Chromium consumers check the exact tarball that is then published. It is built
-# in this run from the tagged commit — never a local dist.
+# job). Node and Chromium consumers check that same isolated tarball before
+# publication. No second build replaces the verified artifact.
 name: core-release
 
 on:
@@ -30,8 +29,6 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +37,6 @@ jobs:
           node-version: '22'
 
       - name: Tag matches package version and is unpublished
-        id: version
         run: |
           version="$(node -p 'require("./packages/core/package.json").version')"
           if [[ "${GITHUB_REF_NAME}" != "core-v${version}" ]]; then
@@ -51,12 +47,17 @@ jobs:
             echo "::error::@dambi/core@${version} is already published"
             exit 1
           fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.95.0
           targets: wasm32-unknown-unknown
+
+      - name: SDK verification runner tests
+        run: node --test scripts/sdk/isolated-workspace.test.mjs scripts/sdk/run-tests.test.mjs
+
+      - name: Prepare isolated SDK sources and lockfile
+        run: npm run sdk:verify:isolated -- --ci-prepare
 
       # Release isolation deliberately keeps a cold compiler-output check.
       - uses: Swatinem/rust-cache@v2
@@ -68,7 +69,14 @@ jobs:
         run: cargo install wasm-pack --version "${WASM_PACK_VERSION}" --locked
 
       - name: SDK source isolation (Native + WASM + types + runtime/check/adapters)
-        run: npm run sdk:verify:isolated
+        run: npm run sdk:verify:isolated -- --ci-verify
+
+      - name: Preserve the verified isolated package
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-release-package
+          path: ${{ runner.temp }}/dambi-sdk-isolated/artifacts/*.tgz
+          if-no-files-found: error
 
   publish:
     needs: verify
@@ -88,44 +96,15 @@ jobs:
       - name: Upgrade npm
         run: npm install -g npm@^11.5.1
 
-      - uses: dtolnay/rust-toolchain@master
+      - name: Download the verified isolated package
+        uses: actions/download-artifact@v4
         with:
-          toolchain: 1.95.0
-          targets: wasm32-unknown-unknown
+          name: core-release-package
+          path: ${{ runner.temp }}/core-release-package
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "core-wasm"
-
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --version "${WASM_PACK_VERSION}" --locked
-
-      - name: Enable corepack + Yarn 4
-        run: |
-          corepack enable
-          corepack prepare yarn@4.14.1 --activate
-
-      - name: Install workspace dependencies
-        run: yarn install --immutable
-
-      - name: Build @dambi/core
-        run: yarn workspace @dambi/core build
-
-      - name: Native session runner (runtime test reference)
-        run: cargo build --locked -p dambi-core --example session_runner
-
-      - name: Types + runtime + adapter tests on the build being published
-        run: |
-          yarn workspace @dambi/core test:types
-          yarn workspace @dambi/core test:runtime
-          yarn workspace @dambi/core test:adapters
-
-      - name: Pack the release candidate
+      - name: Select the release candidate
         id: package
-        working-directory: packages/core
         run: |
-          mkdir "$RUNNER_TEMP/core-release-package"
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/core-release-package"
           shopt -s nullglob
           packages=("$RUNNER_TEMP/core-release-package/"*.tgz)
           if [[ ${#packages[@]} -ne 1 ]]; then

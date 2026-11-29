@@ -318,4 +318,3 @@ The publisher checks basic draft structure; the consuming Core remains the
 authority for full rule/compatibility validation. The Registry API serves those
 paths verbatim with independent cache keys. Production deployment and key
 provisioning require their own configured environment.
-

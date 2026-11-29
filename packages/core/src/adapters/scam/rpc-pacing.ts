@@ -26,4 +26,3 @@ export function retryAfterDelay(value: string | null, wallNow: number): number |
   const date = Date.parse(trimmed);
   return Number.isFinite(date) ? Math.max(0, date - wallNow) : undefined;
 }
-

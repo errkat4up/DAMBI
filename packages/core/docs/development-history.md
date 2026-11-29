@@ -303,4 +303,3 @@ User verification after rebuilding: `check.test.mjs` passed 8/8, with zero
 failures, cancellations, skips or todo cases. No remaining issue in this change
 scope was reported. The isolated check builds its own copy; rebuild local `dist`
 with `core:build` when using a checkout with changed sources.
-

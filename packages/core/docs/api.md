@@ -149,4 +149,3 @@ sequence**; `engineVersion` identifies the engine used for that verdict. Missing
 metadata stays local rather than being sent to the current audit API. The host
 supplies event IDs, authentication and HTTP delivery; delivery failure does not
 change a decision.
-

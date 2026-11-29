@@ -70,4 +70,3 @@ For a private endpoint, put its URL and optional `headers` in
 The report omits endpoint URLs, headers, raw responses, owner/token addresses and
 key material. The live command is never run automatically by CI; CI uses only
 loopback fixtures. Missing configuration or package artifacts fail with a nonzero exit.
-
