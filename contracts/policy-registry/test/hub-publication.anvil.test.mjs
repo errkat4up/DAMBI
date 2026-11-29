@@ -74,8 +74,8 @@ test("official Hub publisher requires per-version admin approval before wallet d
   const official = identity("qa-official-" + randomUUID(), secret);
   const admin = identity("qa-admin-" + randomUUID(), secret);
   const hub = await launchHub(t, tmp, admin.email, secret, operatorToken);
-  execFileSync(process.env.DAMBI_TEST_PSQL || "psql", ["-Xq", "-v", "ON_ERROR_STOP=1"], {
-    env: { ...process.env, PGDATABASE: database }, encoding: "utf8", input:
+  execFileSync(process.env.DAMBI_TEST_PSQL || "psql", ["-Xq", "--dbname", database, "-v", "ON_ERROR_STOP=1"], {
+    encoding: "utf8", input:
       "INSERT INTO users (user_id,email,provider,created_at,last_login_at,publisher_tier) VALUES " +
       "('" + official.userId + "','" + official.email + "','qa',1,1,'official')," +
       "('" + admin.userId + "','" + admin.email + "','qa',1,1,'community');",
