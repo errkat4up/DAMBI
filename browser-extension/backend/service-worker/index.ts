@@ -15,13 +15,13 @@ import {
   type Ps2Request,
 } from "./policy-store/api";
 import { decideWalletRequest } from "./orchestrator";
-import { sourceOf } from "./forwarded-requests";
+import { discardForwarded, sourceOf } from "./forwarded-requests";
 import {
   handleScamSettingsRequest,
   isScamSettingsRequest,
   scamSettingsDeps,
 } from "./scam-settings-handlers";
-import { warmScamHost } from "./scam-filter";
+import { registerScamHostRefresh, warmScamHost } from "./scam-filter";
 import {
   ensureLoaded as ensureNotifySettings,
   shouldDesktop,
@@ -112,6 +112,7 @@ const WALLET_ACTION_TYPES = new Set<string>([
 console.log("Dambi SW alive at", new Date().toISOString());
 // Optional SDK initialization/preparation is independent of legacy policy boot.
 // With no explicit local configuration this performs no network work.
+registerScamHostRefresh();
 warmScamHost();
 
 // SW boot sequence: serialize the install stages so they don't race each other
@@ -213,6 +214,12 @@ async function handleMessage(
   message: Message,
   port: Browser.Runtime.Port,
 ): Promise<void> {
+  if (message.data.type === "discard-forwarded") {
+    discardForwarded(sourceOf(port.sender), message.data.originalRequestId);
+    // Release the isolated bridge waiter. This advisory cannot approve a wallet request.
+    port.postMessage({ requestId: message.requestId, data: false });
+    return;
+  }
   // Advisory messages: log only, no verdict.
   if (message.data.type === "raw-transaction-advisory") {
     console.warn("[Dambi] raw-tx advisory", message.data);
@@ -273,6 +280,7 @@ async function handleMessage(
     const response: MessageResponse = {
       requestId: message.requestId,
       data: decision.ok,
+      ...(decision.rejection ? { rejection: decision.rejection } : {}),
     };
     try {
       port.postMessage(response);

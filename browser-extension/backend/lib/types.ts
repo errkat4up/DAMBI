@@ -14,6 +14,7 @@ export enum RequestType {
 
 export interface TransactionPayload {
   type: RequestType.TRANSACTION;
+  method?: string;
   chainId: number;
   hostname: string;
   bypassed?: boolean;
@@ -27,6 +28,7 @@ export interface TransactionPayload {
 
 export interface TypedSignaturePayload {
   type: RequestType.TYPED_SIGNATURE;
+  method?: string;
   chainId: number;
   hostname: string;
   bypassed?: boolean;
@@ -36,6 +38,9 @@ export interface TypedSignaturePayload {
 
 export interface UntypedSignaturePayload {
   type: RequestType.UNTYPED_SIGNATURE;
+  method?: string;
+  address?: Address | undefined;
+  chainId?: number;
   hostname: string;
   bypassed?: boolean;
   message: string;
@@ -263,16 +268,24 @@ export type MessageData =
   | VenueOrderPayload
   | ExecutionReportPayload
   | RawTransactionAdvisoryPayload
-  | FrozenProviderWarningPayload;
+  | FrozenProviderWarningPayload
+  | { type: "discard-forwarded"; hostname: string; originalRequestId: string };
 
 export interface Message {
   requestId: string;
   data: MessageData;
 }
 
+/** Persist each popup selection independently, including while another popup is open. */
+export const confirmationDecisionKey = (requestId: string): string => `requests:decision:${requestId}`;
+
+export type RejectionReason = "user_cancelled" | "policy_denied" | "unavailable";
+
 export interface MessageResponse {
   requestId: string;
   data: boolean;
+  /** Only meaningful for data:false; legacy responses may omit it. */
+  rejection?: RejectionReason;
 }
 
 export interface AwaitingUserMessage {

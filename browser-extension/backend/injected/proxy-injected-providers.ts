@@ -2,11 +2,12 @@ import { WindowPostMessageStream } from "@metamask/post-message-stream";
 import { ethErrors } from "eth-rpc-errors";
 import { Identifier, PROVIDER_MARKER } from "@lib/identifier";
 import {
-  sendRequestAndAwaitVerdict,
+  sendRequestAndAwaitDecision,
   sendToStreamAndDisregard,
 } from "@lib/messages";
 import { createVerdictReceiver } from "@lib/verdict-channel";
 import { RequestType } from "@lib/types";
+import { walletAddress as looksLikeAddress, walletChainId as parseChainId, signatureFields } from "@lib/wallet-request-fields";
 import type {
   ExecutionReportOutcome,
   ExecutionReportPayload,
@@ -81,11 +82,56 @@ const stream = new WindowPostMessageStream({
 const verdictReceiver = createVerdictReceiver(Identifier.VERDICT_PORT_INIT);
 
 const REJECT_TX = ethErrors.provider.userRejectedRequest(
-  "Dambi: transaction blocked by policy",
+  "Dambi: transaction blocked: policy evaluation unavailable",
 );
 const REJECT_SIG = ethErrors.provider.userRejectedRequest(
-  "Dambi: signature blocked by policy",
+  "Dambi: signature blocked: policy evaluation unavailable",
 );
+
+// A top-level wallet invocation shares one chain observation and one list of
+// approved calls, including nested batch members. Concurrent invocations get
+// separate scopes; the IDs only retire duplicate-observation fingerprints.
+interface WalletApprovalScope {
+  provider: Eip1193Provider;
+  approved: string[];
+  chain?: {
+    id: number | undefined;
+    revision: number | undefined;
+    action: "transaction" | "signature";
+  };
+}
+
+function assertApprovalChain({ provider, chain }: WalletApprovalScope): void {
+  if (chain && (chain.id !== knownChainId(provider) || chain.revision !== chainIdRevisions.get(provider))) {
+    unavailableChain(chain.action);
+  }
+}
+
+async function confirmWalletAction(
+  scope: WalletApprovalScope,
+  data: Extract<MessageData, { type: RequestType.TRANSACTION | RequestType.TYPED_SIGNATURE | RequestType.UNTYPED_SIGNATURE }>,
+): Promise<boolean> {
+  const { provider } = scope;
+  const action = data.type === RequestType.TRANSACTION ? "transaction" : "signature";
+  const currentChain = knownChainId(provider);
+  scope.chain ??= { id: currentChain, revision: chainIdRevisions.get(provider), action };
+  assertApprovalChain(scope);
+  // EIP-5792 may name a target chain explicitly; its enclosing invocation
+  // still pins the observed provider revision across all confirmations.
+  if (data.method !== "wallet_sendCalls" && currentChain !== data.chainId) unavailableChain(action);
+  const decision = await sendRequestAndAwaitDecision(stream, verdictReceiver, data);
+  if (decision.data === true) {
+    scope.approved.push(decision.requestId);
+    assertApprovalChain(scope);
+    return true;
+  }
+  const detail = decision.rejection === "user_cancelled"
+    ? "rejected by user"
+    : decision.rejection === "policy_denied"
+      ? "blocked by policy"
+      : "blocked: policy evaluation unavailable";
+  throw ethErrors.provider.userRejectedRequest(`Dambi: ${action} ${detail}`);
+}
 
 const TYPED_SIGNATURE_METHODS = new Set([
   "eth_signTypedData",
@@ -95,6 +141,9 @@ const TYPED_SIGNATURE_METHODS = new Set([
 const UNTYPED_SIGNATURE_METHODS = new Set(["eth_sign", "personal_sign"]);
 
 const chainIdCache = new WeakMap<object, number>();
+// An event supersedes both the provider field and reads started before it.
+// Keep the revision even for invalid events: unknown must invalidate old facts.
+const chainIdRevisions = new WeakMap<object, number>();
 const chainIdListeners = new WeakSet<object>();
 const wrappedProviders = new WeakSet<object>();
 const unwrappableProviders = new WeakSet<object>();
@@ -119,16 +168,10 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function looksLikeAddress(value: unknown): boolean {
-  return /^0x[0-9a-fA-F]{40}$/.test(String(value));
-}
-
-function parseChainId(value: unknown): number | undefined {
-  const parsed =
-    typeof value === "string" && value.startsWith("0x")
-      ? Number.parseInt(value, 16)
-      : Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+function unavailableChain(action: "transaction" | "signature"): never {
+  throw ethErrors.provider.userRejectedRequest(
+    `Dambi: ${action} blocked: policy evaluation unavailable`,
+  );
 }
 
 function rememberChainId(
@@ -137,6 +180,7 @@ function rememberChainId(
 ): number | undefined {
   const parsed = parseChainId(value);
   if (parsed !== undefined) chainIdCache.set(provider, parsed);
+  else chainIdCache.delete(provider);
   return parsed;
 }
 
@@ -145,6 +189,7 @@ function installChainIdListener(provider: Eip1193Provider): void {
     return;
   try {
     provider.on("chainChanged", (chainId) => {
+      chainIdRevisions.set(provider, (chainIdRevisions.get(provider) ?? 0) + 1);
       rememberChainId(provider, chainId);
     });
     chainIdListeners.add(provider);
@@ -156,32 +201,38 @@ function installChainIdListener(provider: Eip1193Provider): void {
 async function readChainId(
   provider: Eip1193Provider,
   request: ProviderRequest | undefined = provider.request,
+  action: "transaction" | "signature" = "transaction",
 ): Promise<number> {
-  const providerChainId = rememberChainId(provider, provider.chainId);
-  if (providerChainId !== undefined) return providerChainId;
+  const known = knownChainId(provider);
+  if (known !== undefined) return known;
+  // A malformed current observation is not permission to reuse an old chain.
+  if (chainIdRevisions.has(provider) || provider.chainId !== undefined) {
+    return unavailableChain(action);
+  }
+  if (typeof request !== "function") return unavailableChain(action);
 
-  const cached = chainIdCache.get(provider);
-  if (cached !== undefined) return cached;
-
+  const revision = chainIdRevisions.get(provider);
+  let timer: number | undefined;
+  let result: unknown;
   try {
-    if (typeof request !== "function") return 1;
-    const result = await Promise.race([
+    result = await Promise.race([
       Reflect.apply(request, provider, [{ method: "eth_chainId" }]),
       new Promise<never>((_, reject) => {
-        window.setTimeout(
+        timer = window.setTimeout(
           () => reject(new Error("Dambi: chainId timeout")),
           1_500,
         );
       }),
     ]);
-    return (
-      rememberChainId(provider, result) ??
-      rememberChainId(provider, provider.chainId) ??
-      1
-    );
   } catch {
-    return rememberChainId(provider, provider.chainId) ?? 1;
+    // A chainChanged event received during a failed read still wins below.
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
   }
+  const chainId = chainIdRevisions.get(provider) !== revision
+    ? chainIdCache.get(provider)
+    : rememberChainId(provider, result);
+  return chainId ?? unavailableChain(action);
 }
 
 async function readConnectedAccount(
@@ -208,14 +259,17 @@ async function readConnectedAccount(
 }
 
 async function checkTransaction(
-  provider: Eip1193Provider,
+  scope: WalletApprovalScope,
   params: unknown[],
+  method: string,
   chainIdOverride?: number,
   readRequest?: ProviderRequest,
 ): Promise<boolean> {
+  const { provider } = scope;
   const [transaction] = params;
   const tx = asRecord(transaction);
   if (!tx) return false;
+  const chainId = chainIdOverride ?? (await readChainId(provider, readRequest));
   const from = looksLikeAddress(tx.from)
     ? String(tx.from)
     : await readConnectedAccount(provider, readRequest);
@@ -231,28 +285,30 @@ async function checkTransaction(
 
   const data = {
     type: RequestType.TRANSACTION,
-    chainId: chainIdOverride ?? (await readChainId(provider, readRequest)),
+    method,
+    chainId,
     hostname: location.hostname,
     transaction: policyTransaction,
-  } as MessageData;
+  } as Extract<MessageData, { type: RequestType.TRANSACTION }>;
 
-  return sendRequestAndAwaitVerdict(stream, verdictReceiver, data);
+  return confirmWalletAction(scope, data);
 }
 
 async function checkWalletSendCalls(
-  provider: Eip1193Provider,
+  scope: WalletApprovalScope,
   params: unknown[],
   readRequest?: ProviderRequest,
 ): Promise<boolean> {
+  const { provider } = scope;
   const envelope = asRecord(params[0]);
   if (!envelope) return false;
   const calls = Array.isArray(envelope.calls) ? envelope.calls : null;
   if (!calls) return false;
   if (calls.length === 0) return true;
 
-  const chainId =
-    parseChainId(envelope?.chainId) ??
-    (await readChainId(provider, readRequest));
+  const chainId = envelope.chainId === undefined
+    ? await readChainId(provider, readRequest)
+    : parseChainId(envelope.chainId) ?? unavailableChain("transaction");
   const walletFrom = looksLikeAddress(envelope.from)
     ? String(envelope.from)
     : await readConnectedAccount(provider, readRequest);
@@ -272,8 +328,9 @@ async function checkWalletSendCalls(
       from: walletFrom,
     };
     const isCallAllowed = await checkTransaction(
-      provider,
+      scope,
       [transaction],
+      "wallet_sendCalls",
       chainId,
       readRequest,
     );
@@ -284,48 +341,45 @@ async function checkWalletSendCalls(
 }
 
 async function checkTypedSignature(
-  provider: Eip1193Provider,
+  scope: WalletApprovalScope,
   params: unknown[],
+  method: string,
   readRequest?: ProviderRequest,
 ): Promise<boolean> {
-  const [first, second] = params;
-  // EIP-712 convention is params=[signer, typedData]; tolerate the reversed
-  // order. `typedData` is whichever param is NOT the 40-hex signer address.
-  const typedData = looksLikeAddress(first) ? second : first;
-  // Only skip when there is genuinely no typed-data payload to evaluate. A
-  // missing / non-address signer must NOT waive the verdict (F2-1): the SW
-  // routes on (verifyingContract, primaryType), not `from`, so fall back to the
-  // zero address and still evaluate the payload rather than passing it through.
+  const { provider } = scope;
+  const { address, message: typedData } = signatureFields(method, params);
   if (typedData === undefined || typedData === null) return true;
-  const signer = looksLikeAddress(first)
-    ? first
-    : looksLikeAddress(second)
-      ? second
-      : `0x${"0".repeat(40)}`;
+  const chainId = await readChainId(provider, readRequest, "signature");
 
-  return sendRequestAndAwaitVerdict(stream, verdictReceiver, {
+  return confirmWalletAction(scope, {
     type: RequestType.TYPED_SIGNATURE,
-    chainId: await readChainId(provider, readRequest),
+    // Keep the zero-address routing fallback, but do not publish complete
+    // correlation metadata for a fabricated signer. Absent method remains the
+    // conservative legacy shape; it must not be treated as a normal match.
+    ...(address ? { method } : {}),
+    chainId,
     hostname: location.hostname,
-    address: String(signer) as `0x${string}`,
+    address: address ?? `0x${"0".repeat(40)}`,
     typedData,
   });
 }
 
-function untypedSignatureMessage(params: unknown[]): unknown {
-  const [first, second] = params;
-  if (looksLikeAddress(first)) return second;
-  if (first !== undefined && first !== null) return first;
-  if (!looksLikeAddress(second)) return second;
-  return undefined;
-}
-
-async function checkUntypedSignature(params: unknown[]): Promise<boolean> {
-  const message = untypedSignatureMessage(params);
+async function checkUntypedSignature(
+  scope: WalletApprovalScope,
+  params: unknown[],
+  method: string,
+  readRequest?: ProviderRequest,
+): Promise<boolean> {
+  const { provider } = scope;
+  const { address, message } = signatureFields(method, params);
   if (message === undefined || message === null) return true;
+  const chainId = await readChainId(provider, readRequest, "signature");
 
-  return sendRequestAndAwaitVerdict(stream, verdictReceiver, {
+  return confirmWalletAction(scope, {
     type: RequestType.UNTYPED_SIGNATURE,
+    method,
+    ...(address ? { address } : {}),
+    chainId,
     hostname: location.hostname,
     message: String(message),
   });
@@ -343,13 +397,13 @@ function metaMaskBatchRequests(params: unknown[]): JsonRpcRequest[] {
 }
 
 async function checkMetaMaskBatch(
-  provider: Eip1193Provider,
+  scope: WalletApprovalScope,
   params: unknown[],
   readRequest?: ProviderRequest,
 ): Promise<void> {
   for (const request of metaMaskBatchRequests(params)) {
     await ensureAllowed(
-      provider,
+      scope,
       request.method,
       paramsArray(request.params),
       readRequest,
@@ -358,29 +412,18 @@ async function checkMetaMaskBatch(
 }
 
 async function ensureAllowed(
-  provider: Eip1193Provider,
+  scope: WalletApprovalScope,
   method: string | undefined,
   params: unknown[],
   readRequest?: ProviderRequest,
 ): Promise<void> {
-  if (method === "eth_sendTransaction") {
+  if (method === "eth_sendTransaction" || method === "eth_signTransaction") {
+    // N8: sign-without-broadcast still requires transaction evaluation, but
+    // retain its actual method rather than claiming it was a send.
     const isOk = await checkTransaction(
-      provider,
+      scope,
       params,
-      undefined,
-      readRequest,
-    );
-    if (!isOk) throw REJECT_TX;
-    return;
-  }
-
-  if (method === "eth_signTransaction") {
-    // N8: sign-without-broadcast carries full tx params, and a signed tx can be
-    // raw-broadcast elsewhere. Evaluate it exactly like eth_sendTransaction
-    // rather than letting it through ungated/unlogged.
-    const isOk = await checkTransaction(
-      provider,
-      params,
+      method,
       undefined,
       readRequest,
     );
@@ -389,24 +432,24 @@ async function ensureAllowed(
   }
 
   if (method === "wallet_sendCalls") {
-    const isOk = await checkWalletSendCalls(provider, params, readRequest);
+    const isOk = await checkWalletSendCalls(scope, params, readRequest);
     if (!isOk) throw REJECT_TX;
     return;
   }
 
   if (method === "metamask_batch") {
-    await checkMetaMaskBatch(provider, params, readRequest);
+    await checkMetaMaskBatch(scope, params, readRequest);
     return;
   }
 
   if (method && TYPED_SIGNATURE_METHODS.has(method)) {
-    const isOk = await checkTypedSignature(provider, params, readRequest);
+    const isOk = await checkTypedSignature(scope, params, method, readRequest);
     if (!isOk) throw REJECT_SIG;
     return;
   }
 
   if (method && UNTYPED_SIGNATURE_METHODS.has(method)) {
-    const isOk = await checkUntypedSignature(params);
+    const isOk = await checkUntypedSignature(scope, params, method, readRequest);
     if (!isOk) throw REJECT_SIG;
     return;
   }
@@ -437,7 +480,11 @@ function chainCaip2(chainId: number): string {
 }
 
 function knownChainId(provider: Eip1193Provider): number | undefined {
-  return chainIdCache.get(provider) ?? rememberChainId(provider, provider.chainId);
+  if (chainIdRevisions.has(provider)) return chainIdCache.get(provider);
+  if (provider.chainId !== undefined) {
+    return rememberChainId(provider, provider.chainId);
+  }
+  return chainIdCache.get(provider);
 }
 
 function resultChainId(
@@ -451,11 +498,8 @@ function resultChainId(
   return knownChainId(provider);
 }
 
-function signatureAddress(params: unknown[]): string | undefined {
-  const [first, second] = params;
-  if (looksLikeAddress(first)) return String(first);
-  if (looksLikeAddress(second)) return String(second);
-  return undefined;
+function signatureAddress(method: string, params: unknown[]): string | undefined {
+  return signatureFields(method, params).address;
 }
 
 function evaluatedTransactionAddress(params: unknown[]): string | undefined {
@@ -487,7 +531,7 @@ function reportWalletId(
       : method &&
           (TYPED_SIGNATURE_METHODS.has(method) ||
             UNTYPED_SIGNATURE_METHODS.has(method))
-        ? signatureAddress(params)
+        ? signatureAddress(method, params)
         : undefined;
   const chainId = resultChainId(provider, method, params);
   if (!address || chainId === undefined) return undefined;
@@ -716,189 +760,87 @@ function proxyEthereumProvider(provider: Eip1193Provider | undefined): boolean {
       : undefined;
   installChainIdListener(provider);
 
-  const proxiedRequest = new Proxy(originalRequest, {
-    apply: async (target, _thisArg, args) => {
-      if (Array.isArray(args[0])) {
-        // N4: EIP-1193 `request` takes a single object, but some non-standard
-        // wallets honour a JSON-RPC batch ARRAY here too. An array has no
-        // top-level `.method`, so the gate below would forward it ungated —
-        // gate each leg first (any deny throws, rejecting the request), then
-        // forward intact. (gateBatchArray is closed over from below.)
-        await gateBatchArray(args[0] as unknown[]);
-        return Reflect.apply(target, provider, args);
+  // Validate immediately before calling the native wallet, with no await
+  // between the final chain check and delivery. A rejected native call has
+  // already been handed off and can still produce an observation.
+  const wallet = provider;
+  async function gateAndForward(payload: unknown, forward: () => unknown) {
+    const scope: WalletApprovalScope = { provider: wallet, approved: [] };
+    try {
+      for (const item of Array.isArray(payload) ? payload : [payload]) {
+        const request = asRecord(item) as JsonRpcRequest | undefined;
+        if (request) {
+          await ensureAllowed(scope, request.method, paramsArray(request.params), originalRequest);
+        }
       }
-      const request = (args[0] ?? {}) as JsonRpcRequest;
-      const method = request.method;
-      const params = paramsArray(request.params);
+      assertApprovalChain(scope);
+    } catch (error) {
+      for (const requestId of scope.approved) {
+        try {
+          sendToStreamAndDisregard(stream, {
+            type: "discard-forwarded", hostname: location.hostname, originalRequestId: requestId,
+          });
+        } catch {
+          // A disconnected bridge cannot deliver cleanup. Its bounded cache
+          // expires; retain the actual per-request refusal for the dApp.
+        }
+      }
+      throw error;
+    }
+    return forward();
+  }
 
-      await ensureAllowed(provider, method, params, originalRequest);
-      // Always forward with the original `provider` as the receiver, not the
-      // dApp-supplied `thisArg`. EIP-6963 / wagmi-style callers can hand us
-      // a `thisArg` that isn't the provider object MetaMask's stateful
-      // `request` implementation expects (it reads `this._rpcRequest`,
-      // `this._metamask`, …). When MetaMask gets the wrong `this` it
-      // silently no-ops — no error, no popup. This was tolerable for
-      // `eth_sendTransaction` (the dApp's call shape happened to align)
-      // but breaks `wallet_sendCalls`, which arrives via a different stack.
-      return forwardProviderResult(provider, method, params, () =>
-        Reflect.apply(target, provider, args),
-      );
+  const proxiedRequest = new Proxy(originalRequest, {
+    apply: (target, _thisArg, args) => {
+      const payload = args[0];
+      if (Array.isArray(payload)) return gateAndForward(payload, () => Reflect.apply(target, wallet, args));
+      const request = (payload ?? {}) as JsonRpcRequest;
+      return gateAndForward(request, () => forwardProviderResult(
+        wallet, request.method, paramsArray(request.params), () => Reflect.apply(target, wallet, args),
+      ));
     },
   });
 
-  // For all three legacy entry points (request / sendAsync / send), forward
-  // with the original `provider` as the receiver, not the dApp-supplied
-  // `thisArg`. See the comment on `proxiedRequest` above for the rationale —
-  // MetaMask's native methods are stateful and silently no-op when called
-  // with the wrong `this`.
-  // N4: a legacy `send`/`sendAsync` JSON-RPC BATCH is an ARRAY of requests with
-  // no top-level `.method`, so the per-method gate would see `undefined` and
-  // forward the whole array ungated. Gate each element first; any deny throws.
-  const gateBatchArray = async (batch: unknown[]): Promise<void> => {
-    for (const item of batch) {
-      const record = asRecord(item);
-      if (!record) continue;
-      await ensureAllowed(
-        provider,
-        record.method as string | undefined,
-        paramsArray(record.params),
-        originalRequest,
-      );
+  // Legacy callbacks and promise-based calls share the same gate. Preserve the
+  // receiver expected by stateful injected wallets and keep batch arrays intact.
+  const forwardLegacy = (target: (...args: unknown[]) => unknown, args: unknown[]) => {
+    const [payload, callback] = args;
+    const batch = Array.isArray(payload);
+    const request = (batch ? {} : payload ?? {}) as JsonRpcRequest;
+    const params = paramsArray(request.params);
+    if (typeof callback === "function") {
+      const respond = callback as JsonRpcCallback;
+      const forwarded = batch ? args : [
+        request, wrapProviderCallback(wallet, request.method, params, respond), ...args.slice(2),
+      ];
+      void gateAndForward(payload, () => {
+        Reflect.apply(target, wallet, forwarded);
+      }).catch((error) => rejectJsonRpc(respond, request, error));
+      return undefined;
     }
+    if (!batch && !request.method) return Reflect.apply(target, wallet, args);
+    return gateAndForward(payload, () => {
+      const invoke = () => Reflect.apply(target, wallet, args);
+      return batch ? invoke() : forwardProviderResult(wallet, request.method, params, invoke);
+    });
   };
 
-  const proxiedSendAsync =
-    typeof originalSendAsync === "function"
-      ? new Proxy(originalSendAsync, {
-          apply: (target, _thisArg, args) => {
-            const request = (args[0] ?? {}) as JsonRpcRequest;
-            const callback = args[1] as JsonRpcCallback | undefined;
-            const method = request.method;
-            const params = paramsArray(request.params);
+  const proxiedSendAsync = typeof originalSendAsync === "function"
+    ? new Proxy(originalSendAsync, { apply: (target, _thisArg, args) => forwardLegacy(target, args) })
+    : undefined;
 
-            if (Array.isArray(args[0])) {
-              // N4: JSON-RPC batch array — gate each leg, then forward intact.
-              const batch = args[0] as unknown[];
-              if (typeof callback === "function") {
-                void (async () => {
-                  try {
-                    await gateBatchArray(batch);
-                    Reflect.apply(target, provider, args);
-                  } catch (error) {
-                    rejectJsonRpc(callback, {} as JsonRpcRequest, error);
-                  }
-                })();
-                return undefined;
-              }
-              return (async () => {
-                await gateBatchArray(batch);
-                return Reflect.apply(target, provider, args);
-              })();
-            }
-
-            if (typeof callback !== "function") {
-              if (!method) return Reflect.apply(target, provider, args);
-              return (async () => {
-                await ensureAllowed(provider, method, params, originalRequest);
-                return forwardProviderResult(provider, method, params, () =>
-                  Reflect.apply(target, provider, args),
-                );
-              })();
-            }
-
-            void (async () => {
-              try {
-                await ensureAllowed(provider, method, params, originalRequest);
-                Reflect.apply(target, provider, [
-                  request,
-                  wrapProviderCallback(provider, method, params, callback),
-                  ...args.slice(2),
-                ]);
-              } catch (error) {
-                rejectJsonRpc(callback, request, error);
-              }
-            })();
-            return undefined;
-          },
-        })
-      : undefined;
-
-  const proxiedSend =
-    typeof originalSend === "function"
-      ? new Proxy(originalSend, {
-          apply: (target, _thisArg, args) => {
-            const [payloadOrMethod, callbackOrParams] = args;
-            if (typeof payloadOrMethod === "string") {
-              return provider.request?.({
-                method: payloadOrMethod,
-                params: callbackOrParams,
-              });
-            }
-
-            if (Array.isArray(payloadOrMethod)) {
-              // N4: JSON-RPC batch array — gate each leg, then forward intact.
-              const batch = payloadOrMethod as unknown[];
-              if (typeof callbackOrParams === "function") {
-                const cb = callbackOrParams as JsonRpcCallback;
-                void (async () => {
-                  try {
-                    await gateBatchArray(batch);
-                    Reflect.apply(target, provider, args);
-                  } catch (error) {
-                    rejectJsonRpc(cb, {} as JsonRpcRequest, error);
-                  }
-                })();
-                return undefined;
-              }
-              return (async () => {
-                await gateBatchArray(batch);
-                return Reflect.apply(target, provider, args);
-              })();
-            }
-
-            const request = (payloadOrMethod ?? {}) as JsonRpcRequest;
-            const method = request.method;
-            const params = paramsArray(request.params);
-
-            if (typeof callbackOrParams !== "function") {
-              if (!method) return Reflect.apply(target, provider, args);
-              return (async () => {
-                await ensureAllowed(provider, method, params, originalRequest);
-                return forwardProviderResult(provider, method, params, () =>
-                  Reflect.apply(target, provider, args),
-                );
-              })();
-            }
-
-            if (typeof provider.sendAsync === "function") {
-              return provider.sendAsync(request, callbackOrParams);
-            }
-
-            void (async () => {
-              try {
-                await ensureAllowed(provider, method, params, originalRequest);
-                Reflect.apply(target, provider, [
-                  request,
-                  wrapProviderCallback(
-                    provider,
-                    method,
-                    params,
-                    callbackOrParams as JsonRpcCallback,
-                  ),
-                  ...args.slice(2),
-                ]);
-              } catch (error) {
-                rejectJsonRpc(
-                  callbackOrParams as JsonRpcCallback,
-                  request,
-                  error,
-                );
-              }
-            })();
-            return undefined;
-          },
-        })
-      : undefined;
+  const proxiedSend = typeof originalSend === "function"
+    ? new Proxy(originalSend, {
+        apply: (target, _thisArg, args) => {
+          const [payload, callbackOrParams] = args;
+          if (typeof payload === "string") return wallet.request?.({ method: payload, params: callbackOrParams });
+          if (!Array.isArray(payload) && typeof callbackOrParams === "function" && typeof wallet.sendAsync === "function") {
+            return wallet.sendAsync(payload, callbackOrParams);
+          }
+          return forwardLegacy(target, args);
+        },
+      })
+    : undefined;
 
   // Tag wrapped functions so subsequent poll passes can detect mutation.
   (proxiedRequest as WithMarker<typeof proxiedRequest>)[WRAP_MARKER] = true;
