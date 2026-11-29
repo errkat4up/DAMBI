@@ -460,7 +460,7 @@ jobs:
 
       - name: Kkori worker wire contract and EAS lifecycle
         working-directory: ${{ runner.temp }}/dambi-sdk-isolated
-        run: node --test scripts/kkori/backend-contract.test.mjs scripts/kkori/issuer.test.mjs scripts/kkori/jobs.test.mjs scripts/kkori/eas.integration.test.mjs
+        run: node --test scripts/kkori/backend-contract.test.mjs scripts/kkori/issuer.test.mjs scripts/kkori/jobs.test.mjs scripts/kkori/lifecycle.test.mjs scripts/kkori/watch.test.mjs scripts/kkori/eas.integration.test.mjs scripts/kkori/lifecycle.integration.test.mjs
 
       - name: Upload the isolated Core package for SDK and extension consumers
         uses: actions/upload-artifact@v4

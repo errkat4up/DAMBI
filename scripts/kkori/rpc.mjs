@@ -30,17 +30,19 @@ export async function loadNoditConfig(path) {
 }
 
 /** Private endpoint stays in closure. Errors never contain URL/provider text. */
-export function createReadRpc({ url, fetchImpl = fetch, timeoutMs = 10_000, maxResponseBytes = 2_000_000 }) {
+export function createReadRpc({ url, fetchImpl = fetch, timeoutMs = 10_000, maxResponseBytes = 2_000_000, signal }) {
   let id = 0;
   return async (method, params) => {
     if (!READ_METHODS.has(method)) throw new Error("RPC method is not read-only");
     const requestId = ++id;
     try {
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetchImpl(url, {
         method: "POST", headers: { "content-type": "application/json" },
         redirect: "error",
         body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       if (!response.ok || !response.body) throw new Error();
       const reader = response.body.getReader();

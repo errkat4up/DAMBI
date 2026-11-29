@@ -187,9 +187,67 @@ or ambiguous broadcast is never automatically resubmitted.
 and nonce before advancing it. Coordinate other registry transactions from the
 same wallet with this nonce reservation; it cannot control an external signer.
 
-Receipt/finality polling and scheduled renewal remain operator orchestration.
-Use `inspectReceipt`, verify the emitted EAS UID, and record confirmed/finalized
-state with the server's `transition FILE` command. To replace a certificate,
-pass its UID as `refUid` and explicitly submit `prepareRevocation` for the old
-UID; `refUID` itself does not revoke anything. Keep quarantined certificates
-visible until revocation is reconciled. None of these tools owns a wallet key.
+[`lifecycle.mjs`](../../../scripts/kkori/lifecycle.mjs) polls the actual submitted
+transaction, receipt, EAS event and attestation envelope before advancing the
+database state. It binds the issuer, nonce, payload, schema and UID and rechecks
+canonical block hashes. `safe` can confirm a successful transaction; only a
+`finalized` anchor can mark issuance finalized, revocation completed, or a
+reverted transaction failed. RPC outages leave the durable state intact.
+
+```js
+import {
+  pollIssueJob, revokeJob, reconcileRevocation, pollRevocationJob,
+} from "./scripts/kkori/lifecycle.mjs";
+
+await pollIssueJob(jobId, { store, rpc });
+// Explicit operator action, using the configured issuer's signer:
+await revokeJob(jobId, { store, rpc, signer });
+await pollRevocationJob(jobId, { store, rpc });
+// When a revocation broadcast outcome was ambiguous and its hash is known:
+await reconcileRevocation(otherJobId, { store, rpc, transactionHash });
+```
+
+Issuance and revocation share atomic `(chain,issuer,nonce)` reservations. Their
+prepared payloads, transaction hashes and receipts are stored separately.
+Revocation has `revocation_submitting`, `revocation_unknown`,
+`revocation_submitted`, `revoked` and `revocation_failed` states; a failed or
+unknown operation is not automatically retried. An observation reorg quarantines
+the certificate while preserving a proved issued UID and receipt so the
+operator can still revoke it. Quarantine never promotes a certificate to valid.
+If the UID was not known before a crash, polling can recover it from the bound
+transaction without clearing quarantine.
+If quarantine raced a broadcast before its hash was saved, `reconcileSubmission`
+or `reconcileRevocation` can verify and attach the missing hash while keeping the
+job quarantined. A known revocation transaction remains pollable in quarantine
+and can become revoked only after its finalized receipt is proved.
+
+```sh
+npm run kkori:server -- migrate
+npm run kkori:watch -- --limit 25
+npm run kkori:watch -- --limit 25 --cursor RETURNED_CURSOR
+npm run kkori:watch -- --limit 25 --include-finalized
+```
+
+The watcher polls one bounded page and prints `results` and `nextCursor`.
+Carry the cursor into the next invocation; restart without a cursor when it is
+null. `--include-finalized` also audits finalized and revoked records for reorgs.
+It uses `KKORI_DATABASE_URL`, the local private RPC locator, and the debug server
+binary by default; set an absolute `KKORI_SERVER_BIN` for a release build.
+Its RPC transport supports cancellation and accepts read methods only.
+Each CLI page has a 60-second deadline; a timeout leaves already persisted
+transitions intact and the same cursor can be retried safely.
+Individual job failures are reported as `unavailable` (CLI exit code 2), while
+unknown submissions and decisions requiring an operator remain `needs_action`.
+Scheduling these invocations remains the host's responsibility; the watcher
+does not load a signer or send a transaction.
+
+To replace a certificate, pass its UID as `refUid` to `issueJob`, finalize the
+new certificate, and explicitly call `revokeJob` for the old one. `refUID`
+itself does not revoke anything. Keep quarantined certificates visible until
+revocation is reconciled. None of these tools owns a wallet key.
+
+The optional full EAS/PostgreSQL integration uses only a loopback disposable
+database named `kkori_test`. Set `KKORI_TEST_DATABASE_URL` and an absolute
+`KKORI_SERVER_BIN`, then run `node --test scripts/kkori/lifecycle.integration.test.mjs`.
+It creates and removes its own random schema; `psql` must be available, or
+`KKORI_TEST_PSQL_CONTAINER` must name the local test database container.

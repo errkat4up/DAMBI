@@ -1,6 +1,6 @@
 use crate::{
     ingest::IngestBatch,
-    model::{canonical, is_hex, JobStatus, JobTransition, Scope},
+    model::{canonical, is_hex, JobStatus, JobTransition, JobsCursor, JobsQuery, Scope},
     Error,
 };
 use serde_json::{json, Value};
@@ -29,12 +29,31 @@ impl Store {
         Self { pool }
     }
     pub async fn migrate(&self) -> Result<(), Error> {
-        sqlx_core::raw_sql::raw_sql(include_str!("../migrations/0001_kkori.sql"))
-            .execute(&self.pool)
+        let mut tx = self.pool.begin().await?;
+        // Serialize upgrades, including the first upgrade from an unversioned v1/v2 DB.
+        query("SELECT pg_advisory_xact_lock(-913420003)")
+            .execute(&mut *tx)
             .await?;
-        sqlx_core::raw_sql::raw_sql(include_str!("../migrations/0002_submission_state.sql"))
-            .execute(&self.pool)
-            .await?;
+        query("CREATE TABLE IF NOT EXISTS kkori_schema_migrations(version INTEGER PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL DEFAULT now())").execute(&mut *tx).await?;
+        for (version, sql) in [
+            (1, include_str!("../migrations/0001_kkori.sql")),
+            (2, include_str!("../migrations/0002_submission_state.sql")),
+            (3, include_str!("../migrations/0003_lifecycle.sql")),
+        ] {
+            if query("SELECT version FROM kkori_schema_migrations WHERE version=$1")
+                .bind(version)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_none()
+            {
+                sqlx_core::raw_sql::raw_sql(sql).execute(&mut *tx).await?;
+                query("INSERT INTO kkori_schema_migrations(version) VALUES($1)")
+                    .bind(version)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
     pub async fn register_scope(&self, scope: &Scope) -> Result<String, Error> {
@@ -249,11 +268,38 @@ impl Store {
             .ok_or(Error::NotFound)?;
         Ok(row.try_get::<Json<Value>, _>("doc")?.0)
     }
+    /// Operator-only bounded keyset scan. A cursor is opaque and retains timestamp precision.
+    pub async fn jobs(&self, input: &JobsQuery) -> Result<Value, Error> {
+        let cursor = input.decode_cursor()?;
+        let statuses = input
+            .statuses
+            .as_ref()
+            .map(|s| s.iter().map(|v| v.as_str().to_string()).collect::<Vec<_>>());
+        let rows=query("SELECT to_jsonb(j) AS doc,updated_at::text AS cursor_time,id FROM kkori_jobs j WHERE ($1::text[] IS NULL OR status=ANY($1)) AND ($2::text IS NULL OR (updated_at,id)>($2::timestamptz,$3::text)) ORDER BY updated_at,id LIMIT $4")
+            .bind(statuses).bind(cursor.as_ref().map(|c|&c.updated_at)).bind(cursor.as_ref().map(|c|&c.id)).bind(i64::from(input.limit)+1).fetch_all(&self.pool).await
+            .map_err(|e|match e {sqlx_core::error::Error::Database(ref db) if matches!(db.code().as_deref(),Some("22007"|"22008"))=>Error::Invalid("jobs cursor timestamp"),other=>Error::Database(other)})?;
+        let has_next = rows.len() > input.limit as usize;
+        let rows = &rows[..rows.len().min(input.limit as usize)];
+        let jobs = rows
+            .iter()
+            .map(|r| r.try_get::<Json<Value>, _>("doc").map(|v| v.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = if has_next {
+            let r = rows.last().ok_or(Error::Invalid("jobs page"))?;
+            Some(hex::encode(serde_json::to_vec(&JobsCursor {
+                updated_at: r.try_get("cursor_time")?,
+                id: r.try_get("id")?,
+            })?))
+        } else {
+            None
+        };
+        Ok(json!({"jobs":jobs,"nextCursor":next_cursor}))
+    }
     pub async fn attestation(&self, uid: &str) -> Result<Value, Error> {
         if !is_hex(uid, 32) {
             return Err(Error::Invalid("uid"));
         }
-        let row = query("SELECT jsonb_build_object('uid',uid,'status',status,'certificate',certificate_json,'evidenceHash',evidence_hash,'txHash',tx_hash,'receipt',receipt_json) AS doc FROM kkori_jobs WHERE uid=$1")
+        let row = query("SELECT jsonb_build_object('uid',uid,'status',status,'certificate',certificate_json,'evidenceHash',evidence_hash,'txHash',tx_hash,'receipt',receipt_json,'revokeTxHash',revoke_tx_hash,'revokeReceipt',revoke_receipt_json) AS doc FROM kkori_jobs WHERE uid=$1")
             .bind(uid).fetch_optional(&self.pool).await?.ok_or(Error::NotFound)?;
         Ok(row.try_get::<Json<Value>, _>("doc")?.0)
     }
@@ -283,90 +329,268 @@ impl Store {
     pub async fn transition(&self, t: &JobTransition) -> Result<(), Error> {
         t.validate()?;
         let mut tx = self.pool.begin().await?;
-        let row = query(
-            "SELECT status,tx_hash,revoke_tx_hash,uid,nonce,issuer_address,prepared_tx_json,chain_id FROM kkori_jobs WHERE id=$1 FOR UPDATE",
-        )
-        .bind(&t.job_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::NotFound)?;
+        let row = query("SELECT * FROM kkori_jobs WHERE id=$1 FOR UPDATE")
+            .bind(&t.job_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::NotFound)?;
         if row.try_get::<String, _>("status")? != t.expected.as_str() {
             return Err(Error::Conflict("job was already advanced"));
         }
-        let reserved: Option<String> = row.try_get("nonce")?;
+        let chain: i64 = row.try_get("chain_id")?;
+        for (column, incoming, assign_at) in [
+            ("nonce", &t.nonce, JobStatus::Submitting),
+            (
+                "revoke_nonce",
+                &t.revoke_nonce,
+                JobStatus::RevocationSubmitting,
+            ),
+        ] {
+            let existing: Option<String> = row.try_get(column)?;
+            if let Some(v) = incoming {
+                if existing.as_ref().is_some_and(|a| a != v) {
+                    return Err(Error::Conflict("reserved nonce cannot change"));
+                }
+                if existing.is_none() && t.next != assign_at {
+                    return Err(Error::Invalid("nonce assignment requires reservation"));
+                }
+            }
+        }
         let issuer: Option<String> = row.try_get("issuer_address")?;
-        let prepared: Option<Json<Value>> = row.try_get("prepared_tx_json")?;
-        if prepared
-            .as_ref()
-            .zip(t.prepared_transaction.as_ref())
-            .is_some_and(|(a, b)| a.0 != *b)
-        {
-            return Err(Error::Conflict("prepared transaction cannot change"));
+        if let Some(v) = &t.issuer_address {
+            if issuer.as_ref().is_some_and(|a| a != v) {
+                return Err(Error::Conflict("issuer cannot change"));
+            }
+            if issuer.is_none() && t.next != JobStatus::Submitting {
+                return Err(Error::Invalid(
+                    "issuer assignment requires issuance reservation",
+                ));
+            }
         }
-        if t.prepared_transaction
-            .as_ref()
-            .is_some_and(|v| v["chainId"].as_i64() != row.try_get::<i64, _>("chain_id").ok())
-        {
-            return Err(Error::Invalid("prepared transaction chain"));
-        }
-        if issuer
-            .as_ref()
-            .zip(t.issuer_address.as_ref())
-            .is_some_and(|(a, b)| a != b)
-        {
-            return Err(Error::Conflict("issuer cannot change"));
-        }
-        if reserved
-            .as_ref()
-            .zip(t.nonce.as_ref())
-            .is_some_and(|(a, b)| a != b)
-        {
-            return Err(Error::Conflict("reserved nonce cannot change"));
-        }
-        if t.next == JobStatus::Submitted && reserved.is_none() {
-            return Err(Error::Conflict("nonce was not reserved"));
-        }
-        if matches!(
-            t.next,
-            JobStatus::Confirmed | JobStatus::Finalized | JobStatus::Revoked
-        ) {
-            let expected_tx: Option<String> = row.try_get(if t.next == JobStatus::Revoked {
-                "revoke_tx_hash"
-            } else {
-                "tx_hash"
-            })?;
-            if expected_tx.as_deref()
-                != t.receipt
-                    .as_ref()
-                    .and_then(|r| r["transactionHash"].as_str())
-            {
-                return Err(Error::Invalid("receipt transaction mismatch"));
+        for (column, incoming, assign_at) in [
+            (
+                "prepared_tx_json",
+                &t.prepared_transaction,
+                JobStatus::Submitting,
+            ),
+            (
+                "revoke_prepared_tx_json",
+                &t.revoke_prepared_transaction,
+                JobStatus::RevocationSubmitting,
+            ),
+        ] {
+            let existing: Option<Json<Value>> = row.try_get(column)?;
+            if let Some(v) = incoming {
+                if existing.as_ref().is_some_and(|a| a.0 != *v) {
+                    return Err(Error::Conflict("prepared transaction cannot change"));
+                }
+                if existing.is_none() && t.next != assign_at {
+                    return Err(Error::Invalid(
+                        "prepared transaction assignment requires reservation",
+                    ));
+                }
+                if v["chainId"].as_i64() != Some(chain) {
+                    return Err(Error::Invalid("prepared transaction chain"));
+                }
             }
         }
         let existing_uid: Option<String> = row.try_get("uid")?;
-        if existing_uid
-            .as_ref()
-            .zip(t.uid.as_ref())
-            .is_some_and(|(a, b)| a != b)
-        {
-            return Err(Error::Conflict("UID cannot change"));
+        if let Some(uid) = &t.uid {
+            if existing_uid.as_ref().is_some_and(|v| v != uid) {
+                return Err(Error::Conflict("UID cannot change"));
+            }
+            if existing_uid.is_none()
+                && (!matches!(t.next, JobStatus::Confirmed | JobStatus::Quarantined)
+                    || t.receipt.is_none())
+            {
+                return Err(Error::Invalid("new UID requires proven issue receipt"));
+            }
         }
-        let issue_tx = if t.next == JobStatus::Submitted {
+        if t.expected == JobStatus::Quarantined
+            && t.next == JobStatus::Failed
+            && (existing_uid.is_some()
+                || t.uid.is_some()
+                || row.try_get::<Option<String>, _>("revoke_nonce")?.is_some()
+                || row
+                    .try_get::<Option<String>, _>("revoke_tx_hash")?
+                    .is_some()
+                || row
+                    .try_get::<Option<Json<Value>>, _>("prepared_tx_json")?
+                    .is_none()
+                || row.try_get::<Option<String>, _>("nonce")?.is_none())
+        {
+            return Err(Error::Conflict(
+                "quarantined failure requires unissued, reserved issuance",
+            ));
+        }
+        if t.expected == JobStatus::Quarantined
+            && matches!(t.next, JobStatus::Revoked | JobStatus::RevocationFailed)
+            && (existing_uid.is_none()
+                || row.try_get::<Option<String>, _>("revoke_nonce")?.is_none()
+                || row
+                    .try_get::<Option<String>, _>("revoke_tx_hash")?
+                    .is_none()
+                || row
+                    .try_get::<Option<Json<Value>>, _>("revoke_prepared_tx_json")?
+                    .is_none())
+        {
+            return Err(Error::Conflict(
+                "quarantined revoke recovery requires a reserved submitted revocation",
+            ));
+        }
+        if t.next == JobStatus::RevocationSubmitting {
+            if existing_uid.is_none() {
+                return Err(Error::Conflict("cannot revoke without an issued UID"));
+            }
+            if row.try_get::<Option<String>, _>("revoke_nonce")?.is_some()
+                || row
+                    .try_get::<Option<String>, _>("revoke_tx_hash")?
+                    .is_some()
+            {
+                return Err(Error::Conflict(
+                    "revocation was already reserved or submitted",
+                ));
+            }
+        }
+        if matches!(
+            t.next,
+            JobStatus::Submitting | JobStatus::RevocationSubmitting
+        ) {
+            let (nonce, operation) = if t.next == JobStatus::Submitting {
+                (&t.nonce, "issue")
+            } else {
+                (&t.revoke_nonce, "revoke")
+            };
+            query("INSERT INTO kkori_nonce_reservations(chain_id,issuer_address,nonce,job_id,operation) VALUES($1,$2,$3,$4,$5)")
+                .bind(chain).bind(&t.issuer_address).bind(nonce).bind(&t.job_id).bind(operation).execute(&mut *tx).await.map_err(reservation_error)?;
+        }
+        for (status, nonce_column, hash_column) in [
+            (JobStatus::Submitted, "nonce", "tx_hash"),
+            (
+                JobStatus::RevocationSubmitted,
+                "revoke_nonce",
+                "revoke_tx_hash",
+            ),
+        ] {
+            if t.next == status {
+                if row.try_get::<Option<String>, _>(nonce_column)?.is_none() {
+                    return Err(Error::Conflict("nonce was not reserved"));
+                }
+                if row
+                    .try_get::<Option<String>, _>(hash_column)?
+                    .as_ref()
+                    .zip(t.tx_hash.as_ref())
+                    .is_some_and(|(a, b)| a != b)
+                {
+                    return Err(Error::Conflict("transaction hash cannot change"));
+                }
+            }
+        }
+        let revocation_receipt = matches!(t.next, JobStatus::Revoked | JobStatus::RevocationFailed);
+        if let Some(receipt) = &t.receipt {
+            if !matches!(
+                t.next,
+                JobStatus::Confirmed
+                    | JobStatus::Finalized
+                    | JobStatus::Failed
+                    | JobStatus::Quarantined
+                    | JobStatus::Revoked
+                    | JobStatus::RevocationFailed
+            ) {
+                return Err(Error::Invalid("receipt not allowed in this transition"));
+            }
+            let hash_column = if revocation_receipt {
+                "revoke_tx_hash"
+            } else {
+                "tx_hash"
+            };
+            let receipt_column = if revocation_receipt {
+                "revoke_receipt_json"
+            } else {
+                "receipt_json"
+            };
+            let expected_tx: Option<String> = row.try_get(hash_column)?;
+            if expected_tx.is_none()
+                || expected_tx.as_deref() != receipt["transactionHash"].as_str()
+            {
+                return Err(Error::Invalid("receipt transaction mismatch"));
+            }
+            if row
+                .try_get::<Option<Json<Value>>, _>(receipt_column)?
+                .as_ref()
+                .is_some_and(|v| v.0 != *receipt)
+            {
+                return Err(Error::Conflict("receipt cannot change"));
+            }
+        }
+        // Recovery records independently verified broadcast identity without clearing quarantine.
+        let mut recovered_issue = false;
+        let mut recovered_revoke = false;
+        if t.expected == JobStatus::Quarantined && t.next == JobStatus::Quarantined {
+            if t.tx_hash.is_some() && t.uid.is_none() && t.receipt.is_none() {
+                let issue_hash: Option<String> = row.try_get("tx_hash")?;
+                let revoke_hash: Option<String> = row.try_get("revoke_tx_hash")?;
+                let revoke_nonce: Option<String> = row.try_get("revoke_nonce")?;
+                if issue_hash.is_none()
+                    && revoke_hash.is_none()
+                    && revoke_nonce.is_none()
+                    && row.try_get::<Option<String>, _>("nonce")?.is_some()
+                    && row
+                        .try_get::<Option<Json<Value>>, _>("prepared_tx_json")?
+                        .is_some()
+                {
+                    recovered_issue = true;
+                } else if issue_hash.is_some()
+                    && revoke_hash.is_none()
+                    && revoke_nonce.is_some()
+                    && existing_uid.is_some()
+                    && row
+                        .try_get::<Option<Json<Value>>, _>("revoke_prepared_tx_json")?
+                        .is_some()
+                {
+                    recovered_revoke = true;
+                } else {
+                    return Err(Error::Conflict(
+                        "quarantined transaction cannot be assigned or changed",
+                    ));
+                }
+            } else if t.uid.is_none() || t.receipt.is_none() || t.tx_hash.is_some() {
+                return Err(Error::Invalid("quarantine recovery requires either a missing transaction hash or UID and issue receipt"));
+            }
+        }
+        let issue_tx = if t.next == JobStatus::Submitted || recovered_issue {
             t.tx_hash.as_deref()
         } else {
             None
         };
-        let revoke_tx = if t.next == JobStatus::RevocationSubmitted {
+        let revoke_tx = if t.next == JobStatus::RevocationSubmitted || recovered_revoke {
             t.tx_hash.as_deref()
         } else {
             None
         };
-        query("UPDATE kkori_jobs SET status=$2,tx_hash=COALESCE($3,tx_hash),nonce=COALESCE($4,nonce),uid=COALESCE($5,uid),receipt_json=COALESCE($6,receipt_json),revoke_tx_hash=COALESCE($7,revoke_tx_hash),issuer_address=COALESCE($8,issuer_address),prepared_tx_json=COALESCE($9,prepared_tx_json),updated_at=now() WHERE id=$1")
-            .bind(&t.job_id).bind(t.next.as_str()).bind(issue_tx).bind(&t.nonce).bind(&t.uid)
-            .bind(t.receipt.as_ref().map(Json)).bind(revoke_tx).bind(&t.issuer_address).bind(t.prepared_transaction.as_ref().map(Json)).execute(&mut *tx).await
-            .map_err(|e|match e {sqlx_core::error::Error::Database(ref db) if db.is_unique_violation()=>Error::Conflict("issuer nonce already reserved"),other=>Error::Database(other)})?;
+        let issue_receipt = if revocation_receipt {
+            None
+        } else {
+            t.receipt.as_ref().map(Json)
+        };
+        let revoke_receipt = if revocation_receipt {
+            t.receipt.as_ref().map(Json)
+        } else {
+            None
+        };
+        query("UPDATE kkori_jobs SET status=$2,tx_hash=COALESCE($3,tx_hash),nonce=COALESCE($4,nonce),uid=COALESCE($5,uid),receipt_json=COALESCE($6,receipt_json),revoke_tx_hash=COALESCE($7,revoke_tx_hash),issuer_address=COALESCE($8,issuer_address),prepared_tx_json=COALESCE($9,prepared_tx_json),revoke_nonce=COALESCE($10,revoke_nonce),revoke_prepared_tx_json=COALESCE($11,revoke_prepared_tx_json),revoke_receipt_json=COALESCE($12,revoke_receipt_json),updated_at=now() WHERE id=$1")
+            .bind(&t.job_id).bind(t.next.as_str()).bind(issue_tx).bind(&t.nonce).bind(&t.uid).bind(issue_receipt).bind(revoke_tx).bind(&t.issuer_address).bind(t.prepared_transaction.as_ref().map(Json)).bind(&t.revoke_nonce).bind(t.revoke_prepared_transaction.as_ref().map(Json)).bind(revoke_receipt).execute(&mut *tx).await.map_err(reservation_error)?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+fn reservation_error(e: sqlx_core::error::Error) -> Error {
+    match e {
+        sqlx_core::error::Error::Database(ref db) if db.is_unique_violation() => {
+            Error::Conflict("issuer nonce or operation already reserved")
+        }
+        other => Error::Database(other),
     }
 }
 

@@ -126,6 +126,8 @@ fn issue_state_machine_requires_reviewable_receipts_and_never_unrevokes() {
         prepared_transaction: Some(
             json!({"operation":"attest","chainId":91342,"to":a(8),"from":a(7),"data":"0x12345678","value":"0x0"}),
         ),
+        revoke_nonce: None,
+        revoke_prepared_transaction: None,
         uid: None,
         receipt: None,
     };
@@ -148,7 +150,7 @@ fn issue_state_machine_requires_reviewable_receipts_and_never_unrevokes() {
     assert!(!JobStatus::Revoked.can_transition(JobStatus::Finalized));
     assert!(!JobStatus::Prepared.can_transition(JobStatus::Finalized));
     assert!(JobStatus::Finalized.can_transition(JobStatus::Quarantined));
-    assert!(JobStatus::Quarantined.can_transition(JobStatus::RevocationSubmitted));
+    assert!(JobStatus::Quarantined.can_transition(JobStatus::RevocationSubmitting));
 }
 
 #[tokio::test]
@@ -179,4 +181,27 @@ async fn http_has_no_public_write_routes_and_rejects_invalid_identifiers_before_
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn jobs_bounds_and_cursor_reject_before_database_access() {
+    use kkori_server::model::JobsQuery;
+    let pool = PgPoolOptions::new()
+        .connect_lazy("postgresql://unused:unused@127.0.0.1:1/unused")
+        .unwrap();
+    let store = Store::from_pool(pool);
+    for value in [
+        json!({"limit":0}),
+        json!({"limit":101}),
+        json!({"limit":1,"statuses":[]}),
+        json!({"limit":1,"cursor":"bad"}),
+        json!({"limit":1,"cursor":hex::encode(br#"{"updatedAt":"2026-11-29 00:00:00+00","id":"bad"}"#)}),
+    ] {
+        let query: JobsQuery = serde_json::from_value(value).unwrap();
+        assert!(store.jobs(&query).await.is_err());
+    }
+    assert!(!JobStatus::RevocationUnknown.can_transition(JobStatus::RevocationSubmitting));
+    assert!(!JobStatus::RevocationFailed.can_transition(JobStatus::RevocationSubmitting));
+    assert!(JobStatus::Quarantined.can_transition(JobStatus::Failed));
+    assert!(JobStatus::Revoked.can_transition(JobStatus::Quarantined));
 }

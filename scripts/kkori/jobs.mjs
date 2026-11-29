@@ -19,7 +19,7 @@ const abort = signal => { if (signal?.aborted) throw new Error("Issuance cancell
  * compareAndSwap(transition) resolves only after a durable, atomic transition;
  * conflicts MUST throw. The DB reserves (chain, issuer, nonce) across all jobs.
  */
-export function createCliJobStore({ executable, args = [], env = process.env, timeoutMs = 30_000 }) {
+export function createCliJobStore({ executable, args = [], env = process.env, timeoutMs = 30_000, signal }) {
   requireValue(typeof executable === "string" && isAbsolute(executable) && Array.isArray(args)
     && args.every(arg => typeof arg === "string") && Number.isSafeInteger(timeoutMs)
     && timeoutMs > 0 && timeoutMs <= 60_000, "Invalid job CLI configuration");
@@ -28,13 +28,24 @@ export function createCliJobStore({ executable, args = [], env = process.env, ti
     try {
       const { stdout } = await exec(executable, [...prefix, ...command], {
         env: childEnv, encoding: "utf8", timeout: timeoutMs, maxBuffer: 16_777_216,
-        windowsHide: true,
+        windowsHide: true, signal,
       });
       return JSON.parse(stdout);
     } catch {
       const error = new Error("Job store command failed; inspect durable state before retry");
       error.code = "JOB_STORE_FAILED";
       throw error; // Do not surface subprocess stderr/environment credentials.
+    }
+  };
+  const runWithInput = async (command, input) => {
+    const body = JSON.stringify(input);
+    const dir = await mkdtemp(join(tmpdir(), "kkori-operator-"));
+    try {
+      const path = join(dir, "input.json");
+      await writeFile(path, body, { mode: 0o600, flag: "wx" });
+      return await run([command, path]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   };
   return Object.freeze({
@@ -45,15 +56,20 @@ export function createCliJobStore({ executable, args = [], env = process.env, ti
     async compareAndSwap(transition) {
       const input = snapshot(transition);
       requireValue(isHash(input.jobId), "Invalid job ID");
-      const dir = await mkdtemp(join(tmpdir(), "kkori-transition-"));
-      try {
-        const path = join(dir, "transition.json");
-        await writeFile(path, JSON.stringify(input), { mode: 0o600, flag: "wx" });
-        const result = await run(["transition", path]);
-        requireValue(result?.status === input.next, "Unexpected job transition result");
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
+      const result = await runWithInput("transition", input);
+      requireValue(result?.status === input.next, "Unexpected job transition result");
+    },
+    async listJobs(query) {
+      const input = snapshot(query);
+      requireValue(Number.isSafeInteger(input?.limit) && input.limit >= 1 && input.limit <= 100
+        && Array.isArray(input.statuses) && input.statuses.length >= 1 && input.statuses.length <= 16
+        && input.statuses.every(status => typeof status === "string" && /^[a-z_]+$/.test(status))
+        && (input.cursor == null || typeof input.cursor === "string" && input.cursor.length > 0 && input.cursor.length <= 2048),
+      "Invalid job list query");
+      const result = await runWithInput("jobs", input);
+      requireValue(result && Array.isArray(result.jobs) && result.jobs.length <= input.limit,
+        "Invalid job list result");
+      return result;
     },
   });
 }
@@ -185,7 +201,9 @@ export async function reconcileSubmission(jobId, { store, rpc, transactionHash }
   const compareAndSwap = store.compareAndSwap.bind(store);
   rpc = safeRpc(rpc);
   const job = snapshot(await store.getJob(jobId));
-  requireValue(job?.id === jobId && ["submitting", "submission_unknown"].includes(job.status)
+  const quarantined = job?.status === "quarantined" && job.tx_hash == null
+    && job.revoke_nonce == null && job.revoke_tx_hash == null && job.revoke_prepared_tx_json == null;
+  requireValue(job?.id === jobId && (quarantined || ["submitting", "submission_unknown"].includes(job.status))
     && job.chain_id === 91342 && decimal(job.nonce) && isAddress(job.issuer_address), "Job has no reconcilable reservation");
   const prepared = job.prepared_tx_json;
   requireValue(prepared?.operation === "attest" && prepared.chainId === 91342 && prepared.value === "0x0"
@@ -199,6 +217,7 @@ export async function reconcileSubmission(jobId, { store, rpc, transactionHash }
     && tx.from?.toLowerCase() === job.issuer_address && tx.to?.toLowerCase() === prepared.to
     && tx.input?.toLowerCase() === prepared.data && quantity(tx.value) && BigInt(tx.value) === 0n,
   "Known transaction does not match the reserved issuance");
-  await compareAndSwap({ jobId, expected: job.status, next: "submitted", txHash: transactionHash.toLowerCase() });
-  return { jobId, status: "submitted", transactionHash: transactionHash.toLowerCase(), nonce: job.nonce };
+  const status = quarantined ? "quarantined" : "submitted";
+  await compareAndSwap({ jobId, expected: job.status, next: status, txHash: transactionHash.toLowerCase() });
+  return { jobId, status, transactionHash: transactionHash.toLowerCase(), nonce: job.nonce };
 }

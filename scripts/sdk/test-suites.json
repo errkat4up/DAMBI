@@ -40,7 +40,10 @@
     "scripts/kkori/issuer.test.mjs",
     "scripts/kkori/backend-contract.test.mjs",
     "scripts/kkori/jobs.test.mjs",
+    "scripts/kkori/lifecycle.test.mjs",
+    "scripts/kkori/watch.test.mjs",
     "scripts/kkori/eas.integration.test.mjs",
+    "scripts/kkori/lifecycle.integration.test.mjs",
     "contracts/policy-registry/test/PolicyRegistry.anvil.test.mjs",
     "contracts/policy-registry/test/policy-wallet.anvil.test.mjs"
   ]

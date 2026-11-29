@@ -2,7 +2,7 @@ use kkori_analysis::AnalysisLimits;
 use kkori_server::{
     api,
     ingest::{sync_once, BlockFinality, HttpRpc, IngestBatch},
-    model::{JobTransition, Scope},
+    model::{JobTransition, JobsQuery, Scope},
     store::Store,
     worker::{analyze_and_enqueue, analyze_from_store, StoredWorkerInput, WorkerInput},
 };
@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(String::as_str).unwrap_or("help");
     if command == "help" {
-        println!("kkori-server migrate | serve | register-scope FILE | ingest FILE | sync-once FILE | fetch-seed FILE | analyze FILE | analyze-stored FILE | transition FILE | job ID\nSet KKORI_DATABASE_URL; sync-once/fetch-seed also use GIWA_RPC_HTTP_URL. Public HTTP only exposes GET routes.");
+        println!("kkori-server migrate | serve | register-scope FILE | ingest FILE | sync-once FILE | fetch-seed FILE | analyze FILE | analyze-stored FILE | transition FILE | job ID | jobs FILE\nSet KKORI_DATABASE_URL; sync-once/fetch-seed also use GIWA_RPC_HTTP_URL. Public HTTP only exposes GET routes.");
         return Ok(());
     }
     if command == "fetch-seed" {
@@ -135,6 +135,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let input: JobTransition = read(args.get(1)).await?;
             store.transition(&input).await?;
             println!("{}", json!({"status":input.next}));
+        }
+        "jobs" => {
+            let input: JobsQuery = read(args.get(1)).await?;
+            println!("{}", store.jobs(&input).await?);
         }
         "job" => {
             println!(

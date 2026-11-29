@@ -85,7 +85,10 @@ pub enum JobStatus {
     Submitted,
     Confirmed,
     Finalized,
+    RevocationSubmitting,
+    RevocationUnknown,
     RevocationSubmitted,
+    RevocationFailed,
     Revoked,
     Quarantined,
     Failed,
@@ -99,7 +102,10 @@ impl JobStatus {
             Self::Submitted => "submitted",
             Self::Confirmed => "confirmed",
             Self::Finalized => "finalized",
+            Self::RevocationSubmitting => "revocation_submitting",
+            Self::RevocationUnknown => "revocation_unknown",
             Self::RevocationSubmitted => "revocation_submitted",
+            Self::RevocationFailed => "revocation_failed",
             Self::Revoked => "revoked",
             Self::Quarantined => "quarantined",
             Self::Failed => "failed",
@@ -108,27 +114,45 @@ impl JobStatus {
     pub fn can_transition(self, next: Self) -> bool {
         matches!(
             (self, next),
-            (
-                Self::Prepared,
-                Self::Submitting | Self::Failed | Self::Quarantined
-            ) | (
-                Self::Submitting,
-                Self::Submitted | Self::SubmissionUnknown | Self::Failed | Self::Quarantined
-            ) | (Self::SubmissionUnknown, Self::Submitted | Self::Quarantined)
+            (Self::Prepared, Self::Submitting | Self::Quarantined)
+                | (
+                    Self::Submitting,
+                    Self::Submitted | Self::SubmissionUnknown | Self::Quarantined
+                )
+                | (Self::SubmissionUnknown, Self::Submitted | Self::Quarantined)
                 | (
                     Self::Submitted,
                     Self::Confirmed | Self::Failed | Self::Quarantined
                 )
                 | (
                     Self::Confirmed,
-                    Self::Finalized | Self::RevocationSubmitted | Self::Quarantined
+                    Self::Finalized | Self::RevocationSubmitting | Self::Quarantined
                 )
                 | (
                     Self::Finalized,
+                    Self::RevocationSubmitting | Self::Quarantined
+                )
+                | (
+                    Self::Quarantined,
+                    Self::RevocationSubmitting
+                        | Self::Quarantined
+                        | Self::Failed
+                        | Self::Revoked
+                        | Self::RevocationFailed
+                )
+                | (
+                    Self::RevocationSubmitting,
+                    Self::RevocationSubmitted | Self::RevocationUnknown | Self::Quarantined
+                )
+                | (
+                    Self::RevocationUnknown,
                     Self::RevocationSubmitted | Self::Quarantined
                 )
-                | (Self::Quarantined, Self::RevocationSubmitted)
-                | (Self::RevocationSubmitted, Self::Revoked | Self::Quarantined)
+                | (
+                    Self::RevocationSubmitted,
+                    Self::Revoked | Self::RevocationFailed | Self::Quarantined
+                )
+                | (Self::Revoked, Self::Quarantined)
         )
     }
 }
@@ -143,6 +167,8 @@ pub struct JobTransition {
     pub nonce: Option<String>,
     pub issuer_address: Option<String>,
     pub prepared_transaction: Option<Value>,
+    pub revoke_nonce: Option<String>,
+    pub revoke_prepared_transaction: Option<Value>,
     pub uid: Option<String>,
     pub receipt: Option<Value>,
 }
@@ -151,27 +177,42 @@ impl JobTransition {
         if !is_hex(&self.job_id, 32)
             || !self.expected.can_transition(self.next)
             || self.tx_hash.as_ref().is_some_and(|h| !is_hex(h, 32))
-            || self.uid.as_ref().is_some_and(|h| !is_hex(h, 32))
+            || self
+                .uid
+                .as_ref()
+                .is_some_and(|h| !is_hex(h, 32) || h[2..].bytes().all(|b| b == b'0'))
             || self.issuer_address.as_ref().is_some_and(|h| !is_hex(h, 20))
         {
             return Err(Error::Invalid("job transition"));
         }
-        if self.next == JobStatus::Submitting
-            && (self.issuer_address.is_none()
-                || self.nonce.as_ref().is_none_or(|n| {
-                    n.is_empty()
-                        || n.len() > 78
-                        || !n.bytes().all(|b| b.is_ascii_digit())
-                        || n.len() > 1 && n.starts_with('0')
-                }))
-        {
-            return Err(Error::Invalid("nonce required before submission"));
+        for n in [&self.nonce, &self.revoke_nonce].into_iter().flatten() {
+            if n.is_empty()
+                || n.len() > 78
+                || !n.bytes().all(|b| b.is_ascii_digit())
+                || n.len() > 1 && n.starts_with('0')
+            {
+                return Err(Error::Invalid("nonce encoding"));
+            }
         }
-        if self.next == JobStatus::Submitting {
-            let tx = self.prepared_transaction.as_ref().ok_or(Error::Invalid(
+        let reservation = match self.next {
+            JobStatus::Submitting => Some((&self.nonce, &self.prepared_transaction, "attest")),
+            JobStatus::RevocationSubmitting => Some((
+                &self.revoke_nonce,
+                &self.revoke_prepared_transaction,
+                "revoke",
+            )),
+            _ => None,
+        };
+        if let Some((nonce, tx, operation)) = reservation {
+            if nonce.is_none() || self.issuer_address.is_none() {
+                return Err(Error::Invalid(
+                    "nonce and issuer required before submission",
+                ));
+            }
+            let tx = tx.as_ref().ok_or(Error::Invalid(
                 "prepared transaction required before submission",
             ))?;
-            if tx["operation"] != "attest"
+            if tx["operation"] != operation
                 || tx["chainId"].as_i64().is_none_or(|n| n <= 0)
                 || tx["value"] != "0x0"
                 || tx["from"].as_str() != self.issuer_address.as_deref()
@@ -184,38 +225,93 @@ impl JobTransition {
                 })
                 || tx.as_object().is_none_or(|v| v.len() != 6)
             {
-                return Err(Error::Invalid("prepared attestation transaction"));
+                return Err(Error::Invalid("prepared transaction"));
             }
             canonical(tx)?;
         }
-        if self.next == JobStatus::Submitted && self.tx_hash.is_none() {
-            return Err(Error::Invalid("submitted transaction hash required"));
-        }
-        if self.nonce.as_ref().is_some_and(|n| {
-            n.is_empty()
-                || n.len() > 78
-                || !n.bytes().all(|b| b.is_ascii_digit())
-                || n.len() > 1 && n.starts_with('0')
-        }) {
-            return Err(Error::Invalid("nonce encoding"));
-        }
         if matches!(
             self.next,
-            JobStatus::Confirmed | JobStatus::Finalized | JobStatus::Revoked
-        ) && self.receipt.as_ref().is_none_or(|r| {
-            r.get("status") != Some(&json!("0x1"))
-                || r.get("blockHash")
-                    .and_then(Value::as_str)
-                    .is_none_or(|h| !is_hex(h, 32))
-        }) {
-            return Err(Error::Invalid("successful canonical receipt required"));
+            JobStatus::Submitted | JobStatus::RevocationSubmitted
+        ) && self.tx_hash.is_none()
+        {
+            return Err(Error::Invalid("submitted transaction hash required"));
+        }
+        let required_receipt = matches!(
+            self.next,
+            JobStatus::Confirmed
+                | JobStatus::Finalized
+                | JobStatus::Revoked
+                | JobStatus::Failed
+                | JobStatus::RevocationFailed
+        );
+        if required_receipt && self.receipt.is_none() {
+            return Err(Error::Invalid("canonical receipt required"));
+        }
+        if let Some(r) = &self.receipt {
+            let status = if matches!(self.next, JobStatus::Failed | JobStatus::RevocationFailed) {
+                "0x0"
+            } else {
+                "0x1"
+            };
+            if r["status"] != status
+                || r["blockHash"].as_str().is_none_or(|h| !is_hex(h, 32))
+                || r["transactionHash"].as_str().is_none_or(|h| !is_hex(h, 32))
+            {
+                return Err(Error::Invalid(
+                    "canonical receipt status and identity required",
+                ));
+            }
         }
         if self.next == JobStatus::Confirmed && self.uid.is_none() {
             return Err(Error::Invalid("confirmed UID"));
         }
-        if self.next == JobStatus::RevocationSubmitted && self.tx_hash.is_none() {
-            return Err(Error::Invalid("revocation transaction"));
-        }
         Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobsQuery {
+    pub statuses: Option<Vec<JobStatus>>,
+    pub limit: u32,
+    pub cursor: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct JobsCursor {
+    pub updated_at: String,
+    pub id: String,
+}
+impl JobsQuery {
+    pub(crate) fn decode_cursor(&self) -> Result<Option<JobsCursor>, Error> {
+        if !(1..=100).contains(&self.limit)
+            || self
+                .statuses
+                .as_ref()
+                .is_some_and(|v| v.is_empty() || v.len() > 13)
+        {
+            return Err(Error::Invalid("jobs query bounds"));
+        }
+        self.cursor
+            .as_ref()
+            .map(|s| {
+                if s.len() > 512 {
+                    return Err(Error::Invalid("jobs cursor"));
+                }
+                let bytes = hex::decode(s).map_err(|_| Error::Invalid("jobs cursor"))?;
+                let c: JobsCursor =
+                    serde_json::from_slice(&bytes).map_err(|_| Error::Invalid("jobs cursor"))?;
+                if !is_hex(&c.id, 32)
+                    || !(20..=40).contains(&c.updated_at.len())
+                    || !c
+                        .updated_at
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b"-: .+TZ".contains(&b))
+                {
+                    return Err(Error::Invalid("jobs cursor"));
+                }
+                Ok(c)
+            })
+            .transpose()
     }
 }

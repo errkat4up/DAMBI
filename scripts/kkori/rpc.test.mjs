@@ -27,3 +27,20 @@ test("issuance nonce and reconciliation queries remain read-only and cannot redi
   assert.equal(await rpc("eth_getTransactionByHash", ["0x1"]), "0x1");
   await assert.rejects(rpc("eth_sendTransaction", [{}]), /not read-only/);
 });
+
+test("operator cancellation aborts an in-flight read and prevents later requests", async () => {
+  const controller = new AbortController();
+  let calls = 0, entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const rpc = createReadRpc({ url: "https://example.invalid/private-token", signal: controller.signal,
+    fetchImpl: async (_url, options) => {
+      calls++; entered();
+      return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(Error("private-token")), { once: true }));
+    } });
+  const pending = rpc("eth_chainId", []);
+  await started;
+  controller.abort();
+  await assert.rejects(pending, /^Error: Read-only RPC failed: eth_chainId$/);
+  await assert.rejects(rpc("eth_chainId", []), /^Error: Read-only RPC failed: eth_chainId$/);
+  assert.equal(calls, 1);
+});

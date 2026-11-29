@@ -566,7 +566,7 @@ Registry 의존성은 기존 Decoder 시험과 같다. 없을 때만 `npm ci --p
 
 ## kkori 인증서 v1
 
-2026-11-29, `main@a6e1e80` 기반 `kkori-certificate` 작업본의 변경 범위: EAS 계약·codec/verifier, SDK Native/WASM·전송/지원 Swap 연결, V2 이력·거래량·고정 슬롯 분석, PostgreSQL cursor/evidence/job/API, 발급·nonce 예약·복구 도구, 지갑 예제와 CI 연결. [단계 상태](../../docs/sdk-migration/kkori-development-plan.md#9-구현-순서와-완료-조건)와 [사용 방법·제한](../../packages/core/docs/kkori.md)을 함께 본다.
+2026-11-29, `main@a6e1e80` 기반 초기 로컬 커밋 `ac3cc24`의 변경 범위: EAS 계약·codec/verifier, SDK Native/WASM·전송/지원 Swap 연결, V2 이력·거래량·고정 슬롯 분석, PostgreSQL cursor/evidence/job/API, 발급·nonce 예약·복구 도구, 지갑 예제와 CI 연결. [단계 상태](../../docs/sdk-migration/kkori-development-plan.md#9-구현-순서와-완료-조건)와 [사용 방법·제한](../../packages/core/docs/kkori.md)을 함께 본다.
 
 | 검증 | 결과 |
 | --- | --- |
@@ -580,3 +580,5 @@ Registry 의존성은 기존 Decoder 시험과 같다. 없을 때만 `npm ci --p
 Core/WASM 빌드·TypeScript·관련 Rust Clippy·diff 검사를 통과했다. 초기 runtime 시험의 생성 fixture 누락은 fixture/session runner 준비 후 관련 시험 재실행으로 해소했다. 비공개 Nodit 설정의 실제 HTTPS로 chain·EAS proxy/implementation·pool identity·Swap 조회를 확인했고, collector는 finalized `42591631–42591633` 3블록 저장→커서 재개(추가 0블록), 과거 reserve seed 조회를 확인했다. 이 좁은 구간의 Sync/Swap은 0개이므로 거래량 탐지의 실측 성능 증거로 사용하지 않는다. DB·Anvil 검증용 로컬 리소스는 정리했다. 실제 EAS 시험은 upstream 1.4.0 계약이며 GIWA beta 배포의 발급 수용시험을 대신하지 않는다.
 
 남은 문제: 실제 GIWA schema 등록·UID 발급/갱신/철회, 호스트 서명기와 운영 스케줄 연결, 제품 preset·freshness/만료 주기 보정, 장기 이력·지연 검증 및 공식 Dojang 연동. 전체 원격 CI와 운영 배포는 실행하지 않았다. 사용자가 지정한 공개 발행자와 unsigned 등록 요청은 `contracts/kkori-v1/`에 준비했으며, 비공개 설정값은 변경 파일에 포함되지 않는다. 푸시·GIWA 거래 전송은 하지 않았다.
+
+후속 변경(`ac3cc24` 이후): 발급/철회 영수증과 EAS 상태 대조, finalized 전이, 공통 nonce 예약, v2 DB 업그레이드, quarantine 중 누락 hash·UID 복구, bounded watcher를 구현했다. 관련 JS **28/28**, 서버 기본 **6/6**, 실제 PostgreSQL **2/2**, 실제 EAS 기본 통합 **2/2** 및 EAS+Rust CLI+PostgreSQL 시나리오 **1/1**, CI·시험목록 도구 **9/9**를 통과했다(최종 실패·skip 0). Rust Clippy·형식·diff 검사도 통과했다. 실제 reorg/raw 거래 재실행, 전송 결과 불명→격리→hash 복구, 철회 직후 격리→최종 철회, 발급/철회 영수증 분리와 기존 DB migration 재실행을 확인했다. 임시 DB·Anvil·접속 파일은 정리했고, 변경 없는 SDK/WASM 전체 검증은 반복하지 않았다. 호스트의 실제 서명 연결·스케줄 설정과 GIWA 온체인 수용시험은 계속 남는다.
