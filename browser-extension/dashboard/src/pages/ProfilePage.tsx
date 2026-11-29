@@ -28,6 +28,7 @@ import {
 import { useAuth } from "../hooks/useAuth";
 import { Topbar } from "../shell/Topbar";
 
+import { HubReleaseApproval } from "./HubReleaseApproval";
 import "./profile.css";
 
 /**
@@ -131,7 +132,7 @@ export function ProfilePage() {
 
   // 마켓 관리자 — publisher 인증(verified) 관리. 비관리자는 GET이 403 → 섹션 숨김.
   const publishersQ = useQuery({
-    queryKey: ["market-publishers"],
+    queryKey: ["market-publishers", user?.user_id],
     queryFn: listPublishers,
     retry: false,
     enabled: !!user?.user_id,
@@ -301,6 +302,8 @@ export function ProfilePage() {
             {t("profile.signOut")}
           </button>
         </section>
+
+        {isMarketAdmin && user?.user_id && <HubReleaseApproval key={user.user_id} userId={user.user_id} />}
 
         {/* market admin — publisher tier management (hidden for non-admins: GET 403) */}
         {isMarketAdmin && (

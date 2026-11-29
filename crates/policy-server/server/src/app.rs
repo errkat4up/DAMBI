@@ -233,6 +233,14 @@ pub fn build_router_with_config(state: AppState, config: &ServerConfig) -> Route
             get(market_handlers::get_version),
         )
         .route(
+            "/market/onchain/queue",
+            post(crate::onchain_releases::queue),
+        )
+        .route(
+            "/market/listings/id/:id/versions/:ver/onchain/:operation",
+            post(crate::onchain_releases::handle),
+        )
+        .route(
             "/market/listings/id/:id/install",
             post(market_handlers::create_install),
         )

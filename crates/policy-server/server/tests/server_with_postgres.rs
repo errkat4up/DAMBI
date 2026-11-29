@@ -221,3 +221,342 @@ async fn protected_route_rejects_missing_token() {
         .status();
     assert_eq!(status, 401);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL PostgreSQL integration database"]
+async fn official_hub_versions_require_exact_admin_approval_and_one_dispatch() {
+    use reqwest::{Client, StatusCode};
+    use serde_json::{json, Value};
+    use sqlx_core::query::query;
+
+    let (state, _tmp) = spawn_state();
+    let database = state.global_db.clone();
+    database.migrate().await.unwrap();
+    let admin_email = "release-admin@example.test";
+    std::env::set_var("MARKET_ADMIN_EMAILS", admin_email);
+    let admin_id = database.upsert_user(admin_email, "test").await.unwrap();
+    let author_id = database
+        .upsert_user("release-official@example.test", "test")
+        .await
+        .unwrap();
+    query("UPDATE users SET publisher_tier='official' WHERE user_id=$1")
+        .bind(&author_id)
+        .execute(database.pool())
+        .await
+        .unwrap();
+    let operator = Uuid::new_v4().to_string();
+    std::env::set_var("DAMBI_HUB_OPERATOR_TOKEN", &operator);
+    let admin = mint_token(&admin_id);
+    let author = mint_token(&author_id);
+    let addr = spawn_server(state).await;
+    let url = format!("http://{addr}/market/listings");
+    let http = Client::new();
+    let member = |id: &str| {
+        json!({"slug":id, "display_name":id,
+        "cedar_text":format!("@id(\"{id}\") @severity(\"warn\") forbid(principal, action, resource);"),
+        "manifest":{"id":id,"schema_version":2,"trigger":{"where":{}}}})
+    };
+    let original = json!([member("zeta"), member("alpha")]);
+    let listing = json!({"slug":format!("release-{}",Uuid::new_v4()),"kind":"set",
+        "display_name":{"en":"Release test"},"members":original});
+    let created: Value = http
+        .post(&url)
+        .bearer_auth(&author)
+        .json(&listing)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap();
+    let version_url = format!("{url}/id/{id}/versions");
+    let endpoint = |v: &str, op: &str| format!("{version_url}/{v}/onchain/{op}");
+    let post = |v: &str, op: &str, token: &str, req: &Value| {
+        http.post(endpoint(v, op))
+            .bearer_auth(token)
+            .header("X-Registry-Operator-Token", &operator)
+            .json(req)
+            .send()
+    };
+    let target = json!({"chainId":31337, "registry":"0x0101010101010101010101010101010101010101","env":"staging"});
+    assert_eq!(
+        http.post(endpoint("1.0.0", "preview"))
+            .json(&target)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let queue = |token: &str| {
+        http.post(format!("http://{addr}/market/onchain/queue"))
+            .bearer_auth(token)
+            .header("X-Registry-Operator-Token", &operator)
+            .json(&target)
+            .send()
+    };
+    assert_eq!(
+        queue(&author).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let initial_queue: Value = queue(&admin)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!initial_queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["listingId"] == id));
+    let preview: Value = post("1.0.0", "preview", &admin, &target)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(preview["state"], "pending");
+    let records: Vec<Value> =
+        serde_json::from_str(preview["contentJson"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["zeta", "alpha"]
+    );
+    let mut req = target.clone();
+    req["contentDigest"] = preview["contentDigest"].clone();
+    assert_eq!(
+        post("1.0.0", "approve", &author, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    req["sequence"] = json!(1);
+    req["dispatchId"] = json!(Uuid::new_v4());
+    req["intentDigest"] = json!(format!("0x{}", "ab".repeat(32)));
+    assert_eq!(
+        post("1.0.0", "claim", &admin, &req).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post("1.0.0", "claim", &author, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // A seed repair can change an existing version's contents and order in place.
+    let reversed = json!([member("alpha"), member("zeta")]);
+    query("UPDATE market_listing_versions SET members=$1 WHERE listing_id=$2 AND version='1.0.0'")
+        .bind(&reversed)
+        .bind(Uuid::parse_str(id).unwrap())
+        .execute(database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        post("1.0.0", "approve", &admin, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let preview: Value = post("1.0.0", "preview", &admin, &target)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    req["contentDigest"] = preview["contentDigest"].clone();
+    assert!(post("1.0.0", "approve", &admin, &req)
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    let approved_queue: Value = queue(&admin)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(approved_queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["listingId"] == id
+            && v["contentDigest"] == req["contentDigest"]
+            && v["state"] == "approved"));
+    let mut other_target = req.clone();
+    other_target["chainId"] = json!(91342);
+    assert_eq!(
+        post("1.0.0", "claim", &admin, &other_target)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let mut competitor = req.clone();
+    competitor["dispatchId"] = json!(Uuid::new_v4());
+    let (first, second) = tokio::join!(
+        post("1.0.0", "claim", &admin, &req),
+        post("1.0.0", "claim", &admin, &competitor)
+    );
+    let statuses = [first.unwrap().status(), second.unwrap().status()];
+    assert!(statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT));
+    if statuses[1] == StatusCode::OK {
+        req = competitor;
+    }
+    assert_eq!(
+        post("1.0.0", "claim", &admin, &req).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let replay: Value = post("1.0.0", "claim", &admin, &req)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay["dispatchGranted"], false);
+    let rejected_dispatch_id = req["dispatchId"].clone();
+    req["transactionHash"] = json!(format!(
+        "0x{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    ));
+    req["blockHash"] = json!(format!("0x{}", "cd".repeat(32)));
+    req["blockNumber"] = json!(1);
+    for op in ["finalize", "fail"] {
+        let res = http
+            .post(endpoint("1.0.0", op))
+            .bearer_auth(&admin)
+            .json(&req)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+    let failed: Value = post("1.0.0", "fail", &admin, &req)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(failed["state"], "approved");
+    assert_eq!(failed["failedDispatchId"], rejected_dispatch_id);
+    assert_eq!(
+        post("1.0.0", "fail", &admin, &req).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        post("1.0.0", "claim", &admin, &req).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    req["dispatchId"] = json!(Uuid::new_v4());
+    let renewed: Value = post("1.0.0", "claim", &admin, &req)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renewed["dispatchGranted"], true);
+    // An earlier canonical failure with identical calldata cannot release a new dispatch.
+    assert_eq!(
+        post("1.0.0", "fail", &admin, &req).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    // A newer Hub version needs its own approval, including for identical policy bytes.
+    let next = json!({"version":"1.0.1","members":reversed});
+    assert!(http
+        .post(&version_url)
+        .bearer_auth(&author)
+        .json(&next)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    assert_eq!(
+        post("1.0.1", "approved", &admin, &target)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post("1.0.0", "claim", &admin, &req).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+
+    let pending_reconciliation: Value = queue(&admin)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(pending_reconciliation["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["listingId"] == id && v["version"] == "1.0.0" && v["state"] == "claimed"));
+    // A submitted older version can still be reconciled; its recorded receipt is immutable.
+    req["transactionHash"] = json!(format!(
+        "0x{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    ));
+    req["blockHash"] = json!(format!("0x{}", "34".repeat(32)));
+    req["blockNumber"] = json!(2);
+    let finalized: Value = post("1.0.0", "finalize", &admin, &req)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(finalized["state"], "finalized");
+    assert_eq!(
+        post("1.0.0", "finalize", &admin, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    req["blockNumber"] = json!(3);
+    assert_eq!(
+        post("1.0.0", "finalize", &admin, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let next_view: Value = post("1.0.1", "preview", &admin, &target)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(next_view["state"], "pending");
+    assert_eq!(
+        next_view["previousPublication"]["contentJson"],
+        preview["contentJson"]
+    );
+}

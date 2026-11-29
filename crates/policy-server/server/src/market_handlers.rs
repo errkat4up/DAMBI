@@ -1218,7 +1218,7 @@ fn validate_report_req(req: &CreateReportReq) -> Result<(), String> {
     Ok(())
 }
 
-async fn require_market_admin(state: &AppState, user: &AuthUser) -> Option<Response> {
+pub(crate) async fn require_market_admin(state: &AppState, user: &AuthUser) -> Option<Response> {
     let admin_emails = std::env::var("MARKET_ADMIN_EMAILS").unwrap_or_default();
     let current_email = match state.global_db.get_user_by_id(&user.user_id).await {
         Ok(Some(row)) => row.email,
@@ -1503,7 +1503,7 @@ fn is_db_constraint_error(msg: &str) -> bool {
         || msg.contains("new version must be strictly greater than current_version")
 }
 
-fn server_error(msg: &str) -> Response {
+pub(crate) fn server_error(msg: &str) -> Response {
     let safe_msg = crate::logging::redact_sensitive_log_text(msg);
     tracing::error!(error = %safe_msg, "market handler internal error");
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response()

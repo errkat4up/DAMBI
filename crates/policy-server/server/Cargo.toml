@@ -28,6 +28,7 @@ serde_json.workspace = true
 alloy-primitives.workspace = true
 hex.workspace = true
 sha2.workspace = true
+subtle = "2.6"
 
 # HTTP server stack — versions mirror `adapter-debug-dashboard`.
 axum = "0.7"
