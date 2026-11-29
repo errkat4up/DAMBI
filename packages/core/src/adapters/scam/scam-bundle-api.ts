@@ -1,7 +1,7 @@
-import type { CallOptions } from "../types/options.js";
-import type { SignedScamBundle } from "../types/scam.js";
-import { AdapterError } from "./errors.js";
-import { createSignedBundleHttpSource, type SignedBundleHttpOptions } from "./signed-bundle-http.js";
+import type { CallOptions } from "../../types/options.js";
+import type { SignedScamBundle } from "../../types/scam.js";
+import { AdapterError } from "../shared/errors.js";
+import { createSignedBundleHttpSource, type SignedBundleHttpOptions } from "../shared/signed-bundle-http.js";
 
 export interface ScamBundleApiSourceOptions extends SignedBundleHttpOptions {
   /** API origin only. HTTPS, or loopback HTTP for local development. */

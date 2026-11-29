@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { verifyPoolCreation } from "../../dist/adapters/scam-pool-creation.js";
-import { PAIR_CREATED_TOPIC, ADMIN_EVENT_TOPICS } from "../../dist/adapters/scam-profile-codec.js";
+import { verifyPoolCreation } from "../../dist/adapters/scam/scam-pool-creation.js";
+import { PAIR_CREATED_TOPIC, ADMIN_EVENT_TOPICS } from "../../dist/adapters/scam/scam-profile-codec.js";
 
 const A = `0x${"aa".repeat(20)}`;
 const B = `0x${"bb".repeat(20)}`;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createScamHistoryStore } from "../../dist/adapters/scam-history-store.js";
+import { createScamHistoryStore } from "../../dist/adapters/scam/scam-history-store.js";
 
 const hash = (n) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
 const block = (n) => ({ number: String(n), hash: hash(n), parentHash: hash(n - 1), timestampMs: n * 1_000 });

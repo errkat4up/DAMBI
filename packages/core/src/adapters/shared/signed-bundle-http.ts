@@ -1,4 +1,4 @@
-import type { CallOptions } from "../types/options.js";
+import type { CallOptions } from "../../types/options.js";
 import { AdapterError } from "./errors.js";
 import { assertNotAborted, callSignal, fetchText } from "./http.js";
 

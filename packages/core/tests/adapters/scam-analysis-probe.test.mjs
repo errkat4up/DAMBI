@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCore } from "@dambi/core";
 import { createScamFactProvider } from "@dambi/core/adapters";
-import { createScamHistoryStore } from "../../dist/adapters/scam-history-store.js";
+import { createScamHistoryStore } from "../../dist/adapters/scam/scam-history-store.js";
 import { classifyAnalysis, readAnalysisProbeConfig, runAnalysisProbe } from "../../../../scripts/sdk/scam-analysis-probe.mjs";
 import { scamProviderRpcFixture } from "./helpers/scam-provider-fixture.mjs";
 

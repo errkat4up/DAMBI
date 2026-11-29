@@ -97,7 +97,7 @@ npm run sdk:verify:isolated
 
 ### 제공 기준선과 승인 계획의 연결 문제
 
-제공된 `packages/core/src/adapters/policy-api.ts`는 기존 `PolicySource`로 서명 envelope를 반환한다. 제공된 Core README와 `packages/core/tests/adapters/policy-api-core.test.mjs`는 갱신 실패 시 기존 정책 유지 및 교체 후 기존 plan의 snapshot 고정을 명시한다. 반면 F5에는 조회 불가와 확인된 폐기의 구분, 인정 블록에 결속된 사용 가능 기한, 새 활성 버전 확인 시 구버전 plan 무효화가 필요하다. 이 차이는 HTTP 동작을 변경해 해결하면 안 된다.
+제공된 `packages/core/src/adapters/policy/policy-api.ts`는 기존 `PolicySource`로 서명 envelope를 반환한다. 제공된 Core README와 `packages/core/tests/adapters/policy-api-core.test.mjs`는 갱신 실패 시 기존 정책 유지 및 교체 후 기존 plan의 snapshot 고정을 명시한다. 반면 F5에는 조회 불가와 확인된 폐기의 구분, 인정 블록에 결속된 사용 가능 기한, 새 활성 버전 확인 시 구버전 plan 무효화가 필요하다. 이 차이는 HTTP 동작을 변경해 해결하면 안 된다.
 
 구체적으로 `v1 plan → v2 활성 확인 → v1 evaluate`는 현재 HTTP 회귀에서 v1 평가 성공을 요구한다. 온체인 경로에는 별도의 무효화 집행이 필요하다. 또한 폐기를 단순 fetch rejection으로 전달하면 기존 정책 보존 동작 때문에 폐기가 집행되지 않는다. 어댑터가 조회 시각만 갱신하거나 envelope에 임의 metadata를 붙여도 Core의 기한 집행을 대신할 수 없다.
 

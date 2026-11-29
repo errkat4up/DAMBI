@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { before, test } from "node:test";
 import { CoreError } from "@dambi/core";
 import { createScamFactProvider } from "@dambi/core/adapters";
-import { initializeCoreForScamTest } from "../dist/runtime/core-runtime.js";
+import { initializeCoreForScamTest } from "./helpers/scam-runtime.mjs";
 import { scamProviderRpcFixture } from "./adapters/helpers/scam-provider-fixture.mjs";
 import { checkWithTiming } from "../../../examples/sdk-adapters/check-timing.mjs";
 

@@ -1,4 +1,4 @@
-import { AdapterError } from "./errors.js";
+import { AdapterError } from "../shared/errors.js";
 
 // Internal codec only. Transport, batch binding and Fact provenance belong to
 // the FactProvider; these helpers never perform I/O or apply policy projections.

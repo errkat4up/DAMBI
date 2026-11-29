@@ -1,8 +1,8 @@
 /** Internal V2 reserve builder, not an anomaly detector or a public provider.
  * Run inside ScamRpcSource.withBatch: publication requires its final hash check.
  */
-import type { MissingInterval, PoolHistoryParams, PoolHistoryValue, PoolSnapshot, Subject } from "../types/scam.js";
-import { AdapterError } from "./errors.js";
+import type { MissingInterval, PoolHistoryParams, PoolHistoryValue, PoolSnapshot, Subject } from "../../types/scam.js";
+import { AdapterError } from "../shared/errors.js";
 import { createBlockTimeIndex } from "./scam-block-time.js";
 import { address, type RpcLog } from "./scam-rpc-codec.js";
 import { ScamRpcError, type ScamRpcBatch, type VerifiedPool } from "./scam-rpc.js";

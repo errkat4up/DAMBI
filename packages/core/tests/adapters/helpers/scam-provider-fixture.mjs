@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { V2_SYNC_TOPIC } from "../../../dist/adapters/scam-pool-history.js";
+import { V2_SYNC_TOPIC } from "../../../dist/adapters/scam/scam-pool-history.js";
 
 const quantity = (n) => `0x${BigInt(n).toString(16)}`;
 const word = (n) => BigInt(n).toString(16).padStart(64, "0");

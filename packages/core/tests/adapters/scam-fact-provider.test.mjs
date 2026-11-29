@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createScamFactProvider } from "../../dist/adapters/index.js";
-import { PAIR_CREATED_TOPIC } from "../../dist/adapters/scam-profile-codec.js";
+import { PAIR_CREATED_TOPIC } from "../../dist/adapters/scam/scam-profile-codec.js";
 import { scamProviderRpcFixture } from "./helpers/scam-provider-fixture.mjs";
 
 const NOW = 1_800_000_000_000;

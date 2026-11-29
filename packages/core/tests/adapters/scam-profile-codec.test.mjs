@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { decodeLogs } from "../../dist/adapters/scam-rpc-codec.js";
-import { PAIR_CREATED_TOPIC, ADMIN_EVENT_TOPICS, decodePairCreated, decodeAdminEvent } from "../../dist/adapters/scam-profile-codec.js";
+import { decodeLogs } from "../../dist/adapters/scam/scam-rpc-codec.js";
+import { PAIR_CREATED_TOPIC, ADMIN_EVENT_TOPICS, decodePairCreated, decodeAdminEvent } from "../../dist/adapters/scam/scam-profile-codec.js";
 
 const A = `0x${"11".repeat(20)}`;
 const B = `0x${"22".repeat(20)}`;

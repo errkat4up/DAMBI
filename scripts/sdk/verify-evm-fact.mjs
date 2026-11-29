@@ -46,7 +46,7 @@ try {
   report.phase = "load-package";
   const [runtime, adapters, decoders, transport, fixture] = await Promise.all([
     import("@dambi/core"), import("@dambi/core/adapters"), import("@dambi/core/decoders"),
-    import("../../packages/core/dist/adapters/http.js"), import("./balance-policy-fixture.mjs"),
+    import("../../packages/core/dist/adapters/shared/http.js"), import("./balance-policy-fixture.mjs"),
   ]);
   ({ CoreError } = runtime);
   ({ AdapterError } = adapters);
