@@ -1,6 +1,7 @@
 import { CoreError, type CoreErrorCode } from "../types/errors.js";
 import type { PlannedCall } from "../types/plan.js";
 import type { VerdictMetadata } from "../types/verdict.js";
+import type { PlannedKkoriCall } from "../types/kkori.js";
 import type { PlannedScamCall } from "../types/scam.js";
 
 /** Internal generated-WASM boundary; never exposed as a host injection option. */
@@ -11,6 +12,8 @@ export interface NativeCore {
   evaluate_check(planId: string, factsJson: string, nowMs: number, failure: string): string;
   evaluate_scam(planId: string, factsJson: string, scamInputJson: string, nowMs: number, clock: () => number): string;
   evaluate_check_scam(planId: string, factsJson: string, scamInputJson: string, nowMs: number, failure: string, clock: () => number): string;
+  evaluate_enriched(planId: string, factsJson: string, scamInputJson: string, kkoriInputJson: string, nowMs: number, clock: () => number): string;
+  evaluate_check_enriched(planId: string, factsJson: string, scamInputJson: string, kkoriInputJson: string, nowMs: number, failure: string, clock: () => number): string;
   set_scam_settings(settingsJson: string): string;
   begin_scam_refresh(): string;
   commit_scam_refresh(ticket: number, bundleJson: string, nowMs: number): string;
@@ -33,6 +36,7 @@ export interface NativePlan {
   planId: string;
   calls: readonly PlannedCall[];
   scamCalls?: readonly PlannedScamCall[];
+  kkoriCalls?: readonly PlannedKkoriCall[];
   /** Pinned policy/plan deadline; never copied to the public plan handle. */
   policyPlanDeadlineMs?: number;
   expiresAt: number;

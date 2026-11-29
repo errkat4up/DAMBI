@@ -16,6 +16,8 @@ pub(super) struct Config {
     pub enforcement: String,
     #[serde(default)]
     pub scam: Option<super::scam::Config>,
+    #[serde(default)]
+    pub kkori: Option<super::kkori::Config>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +85,9 @@ impl Config {
                 "registry may be omitted but cannot be null",
             ));
         }
+        if value.get("kkori").is_some_and(serde_json::Value::is_null) {
+            return Err(SessionError::new("INVALID_CONFIG", "kkori cannot be null"));
+        }
         let config: Self = serde_json::from_value(value)
             .map_err(|error| SessionError::new("INVALID_CONFIG", error.to_string()))?;
         if !matches!(config.enforcement.as_str(), "advisory" | "enforcing") {
@@ -92,6 +97,9 @@ impl Config {
         if let Some(scam) = &config.scam {
             scam.validate()?;
             scam.validate_separate_keys(&config.store_config()?.keys)?;
+        }
+        if let Some(kkori) = &config.kkori {
+            kkori.validate()?;
         }
         Ok(config)
     }

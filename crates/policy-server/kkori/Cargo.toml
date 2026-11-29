@@ -1,0 +1,29 @@
+[package]
+name = "kkori-server"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+postgres-integration = []
+
+[dependencies]
+kkori-analysis = { path = "../../kkori-analysis", version = "0.1.0" }
+scam-filter = { path = "../../scam-filter", version = "0.2.0" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+alloy-primitives.workspace = true
+serde_json_canonicalizer = "=0.3.2"
+axum = "0.7"
+tower-http = { version = "0.5", features = ["cors", "limit"] }
+sqlx-core = { version = "=0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki", "json"] }
+sqlx-postgres = { version = "=0.8.6", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

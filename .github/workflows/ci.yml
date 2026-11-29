@@ -446,6 +446,9 @@ jobs:
       - name: SDK isolation lifecycle tests
         run: node --test scripts/sdk/isolated-workspace.test.mjs scripts/sdk/run-tests.test.mjs
 
+      - name: Kkori private RPC transport boundaries
+        run: node --test scripts/kkori/rpc.test.mjs
+
       - name: Prepare isolated SDK sources and lockfile
         run: npm run sdk:verify:isolated -- --ci-prepare
 
@@ -466,6 +469,14 @@ jobs:
 
       - name: SDK source isolation (Native + WASM + types + runtime/check)
         run: npm run sdk:verify:isolated -- --ci-verify
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+
+      - name: Kkori worker wire contract and EAS lifecycle
+        working-directory: ${{ runner.temp }}/dambi-sdk-isolated
+        run: node --test scripts/kkori/backend-contract.test.mjs scripts/kkori/issuer.test.mjs scripts/kkori/jobs.test.mjs scripts/kkori/lifecycle.test.mjs scripts/kkori/watch.test.mjs scripts/kkori/wallet-bridge.test.mjs scripts/kkori/eas.integration.test.mjs scripts/kkori/lifecycle.integration.test.mjs
 
       - name: Upload the isolated Core package for SDK and extension consumers
         uses: actions/upload-artifact@v4
@@ -522,6 +533,20 @@ jobs:
       - name: Install registry publisher dependencies
         run: npm ci --prefix registryV2 --no-audit --no-fund
 
+      - name: Stage verified Core dist for local-chain tests
+        run: |
+          set -euo pipefail
+          test ! -e packages/core/dist
+          core_local_chain_dir=$(mktemp -d "$RUNNER_TEMP/core-local-chain.XXXXXX")
+          tar -xzf "$DAMBI_TEST_CORE_TARBALL" -C "$core_local_chain_dir"
+          mv "$core_local_chain_dir/package/dist" packages/core/dist
+          for entry in index.js adapters/kkori/client.js adapters/kkori/codec.js runtime/wasm/dambi_core_wasm_bg.wasm; do
+            test -s "packages/core/dist/$entry" || {
+              echo "::error::Verified Core package is missing $entry"
+              exit 1
+            }
+          done
+
       - name: Test the registry and wallet against Anvil
         env:
           DAMBI_TEST_RPC_URL: http://127.0.0.1:8545
@@ -553,8 +578,6 @@ jobs:
           DAMBI_TEST_POLICY_SERVER_BIN: ${{ runner.temp }}/hub-bin/policy-server
         run: |
           set -euo pipefail
-          tar -xzf "$DAMBI_TEST_CORE_TARBALL" -C "$RUNNER_TEMP/core-consumer-package"
-          mv "$RUNNER_TEMP/core-consumer-package/package/dist" packages/core/dist
           chmod +x "$RUNNER_TEMP"/hub-bin/*
           docker run -d --rm --name hub-test-postgres -p 127.0.0.1:25432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16
           anvil --host 127.0.0.1 --port 28545 --silent &

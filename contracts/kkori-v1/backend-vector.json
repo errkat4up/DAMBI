@@ -1,0 +1,149 @@
+{
+  "certificate": {
+    "configHash": "0x70ea2132d78a4db2332f1e1261a36cb0d598b3f124e0e815c16eb044c68c0aef",
+    "currentRisk": "warn",
+    "currentRiskAt": 120,
+    "denyCount": 0,
+    "engineVersion": "kkori-analysis/0.1.0+scam-filter/0.2.0+volume/1",
+    "evaluationStepSec": 60,
+    "evidenceHash": "0x20b78891674df980df926e0829719fcd2283bf9eca0fc4ee2e73347e9b53c28b",
+    "evidenceURI": "https://kkori.example.test/v1/kkori/evidence/0x20b78891674df980df926e0829719fcd2283bf9eca0fc4ee2e73347e9b53c28b",
+    "expectedCount": 2,
+    "formatVersion": 1,
+    "observationFinality": "finalized",
+    "observedBlockHash": "0x0000000000000000000000000000000000000000000000000000000000000003",
+    "observedBlockNumber": "3",
+    "passCount": 1,
+    "policyHash": "0x7bbbe3dd1c937dd4b8e5e9a25c4579eca847dd773ba920d56f30ac4199e9717a",
+    "policyVersion": "kkori-db-integration-v1",
+    "scopeHash": "0x5cceec6b8c9430a6a2cfc762793bdd797ffc232101a93003d505c0cf01e1c392",
+    "sequence": "1",
+    "subjectChainId": "91342",
+    "token": "0x0000000000000000000000000000000000000002",
+    "unknownCount": 0,
+    "warnCount": 1,
+    "windowEnd": 120,
+    "windowStart": 0
+  },
+  "manifest": {
+    "artifacts": [
+      {
+        "bytes": 2511,
+        "hash": "0xbe899f926a6e1d1eb8b5bd16b50d08fba9adacd7bc092fdaffcceeaf0de8057e",
+        "uri": "https://kkori.example.test/v1/kkori/artifacts/0xbe899f926a6e1d1eb8b5bd16b50d08fba9adacd7bc092fdaffcceeaf0de8057e"
+      }
+    ],
+    "config": {
+      "evaluationStepSec": 60,
+      "minimumMarketAgeMs": 60000,
+      "requiredFinality": "finalized"
+    },
+    "formatVersion": 1,
+    "policy": {
+      "reserveRules": [
+        {
+          "direction": "both",
+          "id": "r1",
+          "kind": "change_count",
+          "lookbackSec": 60,
+          "metric": "price",
+          "minChangeBps": 1000,
+          "minCount": 1,
+          "mode": "step"
+        }
+      ],
+      "slotClassification": "complete-only-v1",
+      "version": "kkori-db-integration-v1",
+      "volumeRules": null
+    },
+    "scope": {
+      "chainId": "eip155:91342",
+      "dataVersion": 1,
+      "factory": "0x0000000000000000000000000000000000000004",
+      "pool": "0x0000000000000000000000000000000000000001",
+      "quoteToken": "0x0000000000000000000000000000000000000003",
+      "token": "0x0000000000000000000000000000000000000002",
+      "venue": "uniswap_v2"
+    },
+    "slots": [
+      {
+        "atSec": 60,
+        "observedWarning": false,
+        "reason": null,
+        "reserveRules": [
+          {
+            "coverageBps": 10000,
+            "events": [],
+            "observed": 0,
+            "outcome": "clear",
+            "ruleId": "r1",
+            "threshold": 1,
+            "warmupComplete": true,
+            "window": {
+              "endMs": 60000,
+              "startMs": 0
+            }
+          }
+        ],
+        "status": "pass",
+        "volumeRules": []
+      },
+      {
+        "atSec": 120,
+        "observedWarning": true,
+        "reason": null,
+        "reserveRules": [
+          {
+            "coverageBps": 10000,
+            "events": [
+              {
+                "kind": "change",
+                "tMs": 120000
+              }
+            ],
+            "observed": 1,
+            "outcome": "fired",
+            "ruleId": "r1",
+            "threshold": 1,
+            "warmupComplete": true,
+            "window": {
+              "endMs": 120000,
+              "startMs": 60000
+            }
+          }
+        ],
+        "status": "warn",
+        "volumeRules": []
+      }
+    ],
+    "summary": {
+      "configHash": "0x70ea2132d78a4db2332f1e1261a36cb0d598b3f124e0e815c16eb044c68c0aef",
+      "currentRisk": "warn",
+      "currentRiskAt": 120,
+      "denyCount": 0,
+      "engineVersion": "kkori-analysis/0.1.0+scam-filter/0.2.0+volume/1",
+      "evaluationStepSec": 60,
+      "expectedCount": 2,
+      "formatVersion": 1,
+      "observationFinality": "finalized",
+      "observedBlockHash": "0x0000000000000000000000000000000000000000000000000000000000000003",
+      "observedBlockNumber": "3",
+      "passCount": 1,
+      "policyHash": "0x7bbbe3dd1c937dd4b8e5e9a25c4579eca847dd773ba920d56f30ac4199e9717a",
+      "policyVersion": "kkori-db-integration-v1",
+      "scopeHash": "0x5cceec6b8c9430a6a2cfc762793bdd797ffc232101a93003d505c0cf01e1c392",
+      "sequence": "1",
+      "subjectChainId": "91342",
+      "token": "0x0000000000000000000000000000000000000002",
+      "unknownCount": 0,
+      "warnCount": 1,
+      "windowEnd": 120,
+      "windowStart": 0
+    }
+  },
+  "rawArtifact": {
+    "bodyUtf8": "{\"formatVersion\":1,\"historySource\":{\"history\":{\"blocks\":[{\"finality\":\"finalized\",\"hash\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"number\":1,\"parentHash\":\"0x0000000000000000000000000000000000000000000000000000000000000000\",\"timestampMs\":0},{\"finality\":\"finalized\",\"hash\":\"0x0000000000000000000000000000000000000000000000000000000000000002\",\"number\":2,\"parentHash\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"timestampMs\":60000},{\"finality\":\"finalized\",\"hash\":\"0x0000000000000000000000000000000000000000000000000000000000000003\",\"number\":3,\"parentHash\":\"0x0000000000000000000000000000000000000000000000000000000000000002\",\"timestampMs\":120000}],\"logs\":[{\"blockHash\":\"0x0000000000000000000000000000000000000000000000000000000000000003\",\"blockNumber\":3,\"logIndex\":0,\"raw\":{\"address\":\"0x0000000000000000000000000000000000000001\",\"blockHash\":\"0x0000000000000000000000000000000000000000000000000000000000000003\",\"blockNumber\":\"0x3\",\"data\":\"0x000000000000000000000000000000000000000000000000000000000000006400000000000000000000000000000000000000000000000000000000000000c8\",\"logIndex\":\"0x0\",\"removed\":false,\"topics\":[\"0x1c411e9a96e071241c2f21f7726b17ae89e3cab4c78be50e062b03a9fffbbad1\"],\"transactionHash\":\"0x0000000000000000000000000000000000000000000000000000000000000009\"},\"txHash\":\"0x0000000000000000000000000000000000000000000000000000000000000009\"}]},\"seed\":{\"blockHash\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"blockNumber\":1,\"decimals0\":18,\"decimals1\":18,\"reserve0\":\"100\",\"reserve1\":\"100\",\"token0\":\"0x0000000000000000000000000000000000000002\",\"token1\":\"0x0000000000000000000000000000000000000003\"}},\"observedBlock\":{\"finality\":\"finalized\",\"hash\":\"0x0000000000000000000000000000000000000000000000000000000000000003\",\"number\":3,\"parentHash\":\"0x0000000000000000000000000000000000000000000000000000000000000002\",\"timestampMs\":120000},\"plan\":{\"minimumMarketAgeMs\":60000,\"observationCutoffMs\":120000,\"requiredFinality\":\"finalized\",\"rules\":[{\"direction\":\"both\",\"id\":\"r1\",\"kind\":\"change_count\",\"lookbackSec\":60,\"metric\":\"price\",\"minChangeBps\":1000,\"minCount\":1,\"mode\":\"step\"}],\"rulesHash\":\"0x7bbbe3dd1c937dd4b8e5e9a25c4579eca847dd773ba920d56f30ac4199e9717a\",\"subject\":{\"chainId\":91342,\"pool\":\"0x0000000000000000000000000000000000000001\",\"quote\":\"0x0000000000000000000000000000000000000003\",\"token\":\"0x0000000000000000000000000000000000000002\",\"venue\":\"uniswap_v2\"},\"volumeRules\":null,\"window\":{\"endMs\":120000,\"startMs\":0,\"stepMs\":60000}}}",
+    "bytes": 2511,
+    "hash": "0xbe899f926a6e1d1eb8b5bd16b50d08fba9adacd7bc092fdaffcceeaf0de8057e"
+  }
+}

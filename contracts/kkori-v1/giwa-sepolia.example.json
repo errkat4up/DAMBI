@@ -1,0 +1,10 @@
+{
+  "chainId": 91342,
+  "easAddress": "0x4200000000000000000000000000000000000021",
+  "schemaRegistryAddress": "0x4200000000000000000000000000000000000020",
+  "attester": "0x9885ef191179d53fe51ea73fa741be72cbe71704",
+  "schemaUid": "0xb978c9949e1bf5931073a581b822aefd8dff50a0ec60190b7df1049afc9068af",
+  "registrationBlock": "42595925",
+  "finality": "finalized",
+  "rpcEnvironmentVariable": "NODIT_GIWA_SEPOLIA_HTTPS_URL"
+}

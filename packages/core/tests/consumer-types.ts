@@ -26,6 +26,7 @@ import {
   type Verdict,
   type AnalysisVerification,
   type MethodVerification,
+  type KkoriConfig, type KkoriProvider, type KkoriFactBatch, type KkoriReport, type PlannedKkoriCall,
 } from "@dambi/core";
 import "@dambi/core/internal";
 import { decoderSnapshot, decoderSnapshotInfo } from "@dambi/core/decoders";
@@ -416,3 +417,27 @@ const errorCode: CoreErrorCode = scaffoldError.code;
 // @ts-expect-error Consumers cannot rely on arbitrary engine error strings as codes.
 const unstableCode: CoreErrorCode = "some internal engine error";
 void [knownRequest, consume, config, errorCode, unstableCode];
+
+// Both the optional automatic port and fourth manual argument are additive.
+async function consumeKkori(kkori: KkoriConfig, provider: KkoriProvider): Promise<void> {
+  const core = await createCore({ ...config, kkori, ports: { ...config.ports, kkori: provider } });
+  const plan = await core.plan(transaction);
+  const calls: readonly PlannedKkoriCall[] = plan.kkoriCalls ?? [];
+  const certificates: KkoriFactBatch = await provider.fetch(calls, { planId: plan.planId });
+  const policyFacts: FactBatch = await fact.fetch(plan.calls, { planId: plan.planId });
+  const result: Verdict = core.evaluate(plan, policyFacts, undefined, certificates);
+  const report: KkoriReport | undefined = result.kkori;
+  // @ts-expect-error evaluate remains synchronous even with certificate Facts.
+  const asynchronous: Promise<Verdict> = core.evaluate(plan, policyFacts, undefined, certificates);
+  // @ts-expect-error Certificate fetch must retain the Core-issued plan ID.
+  await provider.fetch(calls, {});
+  // @ts-expect-error A certificate batch is bound to a plan.
+  const unbound: KkoriFactBatch = { results: {} };
+  // @ts-expect-error Caller-controlled booleans cannot substitute for certificate evidence.
+  const forged: KkoriFactBatch = { planId: plan.planId, results: { one: { verification: "verified" } } };
+  // @ts-expect-error Native risk/transport failure cannot introduce an enforcing mode here.
+  const enforcing: KkoriConfig = { ...kkori, mode: "enforcing" };
+  void [report, asynchronous, unbound, forged, enforcing];
+  core.dispose();
+}
+void consumeKkori;

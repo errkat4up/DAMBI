@@ -1,3 +1,5 @@
+import type { KkoriConfig, KkoriFactBatch, PlannedKkoriCall } from "../types/kkori.js";
+import { beginKkoriOperation, copyKkoriFacts, type KkoriOperation, type NativeKkoriInput } from "./kkori-runtime.js";
 import type { CoreConfig, DambiCore } from "../core.js";
 import type { CoreLimits } from "../types/config.js";
 import { CoreError, type CoreDiagnostic, type CoreDiagnosticCode } from "../types/errors.js";
@@ -29,6 +31,8 @@ interface OwnedConfig {
   readonly hooks: HookDispatcher;
   readonly enforcement: Verdict["enforcement"];
   readonly scam?: ScamConfig;
+  readonly kkori?: KkoriConfig;
+  readonly fetchKkori?: (calls: readonly PlannedKkoriCall[], options: CallOptions & { planId: string }) => Promise<KkoriFactBatch>;
 }
 
 class FactFetchFailure extends CoreError {
@@ -104,6 +108,21 @@ export function ownConfig(input: CoreConfig): OwnedConfig {
       }
       scam = freezeTree(copyJson(rawScam, "INVALID_CONFIG", maxScamConfigBytes)) as ScamConfig;
     }
+    const rawKkori = field(source, "kkori", false, "INVALID_CONFIG");
+    let kkori: KkoriConfig | undefined;
+    if (rawKkori !== undefined) {
+      const kkoriLimits = record(field(record(rawKkori, "INVALID_CONFIG"), "limits", true, "INVALID_CONFIG"), "INVALID_CONFIG");
+      for (const name of ["timeoutMs", "maxCalls", "maxResultBytes", "maxObservationAgeMs", "maxStateAgeMs", "maxVerificationAgeMs", "allowedClockSkewMs"]) {
+        const value = field(kkoriLimits, name, true, "INVALID_CONFIG");
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < (name === "allowedClockSkewMs" ? 0 : 1)) {
+          throw new CoreError("INVALID_CONFIG", "Kkori limits require bounded safe integers.");
+        }
+      }
+      if ((kkoriLimits.timeoutMs as number) > 60_000 || (kkoriLimits.maxResultBytes as number) > 16_777_216) {
+        throw new CoreError("INVALID_CONFIG", "Kkori result or timeout limit is too large.");
+      }
+      kkori = freezeTree(copyJson(rawKkori, "INVALID_CONFIG", kkoriLimits.maxResultBytes as number)) as KkoriConfig;
+    }
     const nativeConfig = {
       decoderSnapshot: {
         expectedDigest: field(decoder, "expectedDigest", true, "INVALID_CONFIG"),
@@ -112,6 +131,7 @@ export function ownConfig(input: CoreConfig): OwnedConfig {
       limits: selectedLimits,
       enforcement: field(source, "enforcement", true, "INVALID_CONFIG"),
       ...(scam === undefined ? {} : { scam }),
+      ...(kkori === undefined ? {} : { kkori }),
     };
     const owned = copyJson(nativeConfig, "INVALID_CONFIG", Number.MAX_SAFE_INTEGER) as {
       decoderSnapshot: { artifact?: string };
@@ -126,6 +146,7 @@ export function ownConfig(input: CoreConfig): OwnedConfig {
     const fetch = method(policyPort, "fetch");
     const fetchScam = scam === undefined ? undefined : method(policyPort, "fetchScam", true);
     const fetchFacts = method(field(ports, "fact", true, "INVALID_CONFIG"), "fetch");
+    const fetchKkori = kkori === undefined ? undefined : method(field(ports, "kkori", true, "INVALID_CONFIG"), "fetch");
     const clock = field(source, "clock", false, "INVALID_CONFIG");
     const getNow = clock === undefined ? Date.now : method(clock, "now");
     return {
@@ -133,6 +154,8 @@ export function ownConfig(input: CoreConfig): OwnedConfig {
       decoderArtifact: artifact,
       limits: Object.freeze(limits),
       scam,
+      kkori,
+      ...(fetchKkori === undefined ? {} : { fetchKkori: async (calls: readonly PlannedKkoriCall[], options: CallOptions & { planId: string }) => await fetchKkori(calls, options) as KkoriFactBatch }),
       hooks: captureHooks(field(source, "hooks", false, "INVALID_CONFIG")),
       enforcement: nativeConfig.enforcement as Verdict["enforcement"],
       now: () => {
@@ -331,6 +354,9 @@ class CoreRuntime implements DambiCore {
         || typeof data.metadata.policyVersion !== "string" || typeof data.metadata.engineVersion !== "string") {
       throw new CoreError("ENGINE_ERROR", "The Core engine returned an invalid plan.");
     }
+    if (data.kkoriCalls !== undefined && !Array.isArray(data.kkoriCalls)) {
+      throw new CoreError("ENGINE_ERROR", "The Core engine returned invalid kkori calls.");
+    }
     if (data.scamCalls !== undefined && !Array.isArray(data.scamCalls)) {
       throw new CoreError("ENGINE_ERROR", "The Core engine returned invalid scam calls.");
     }
@@ -340,6 +366,7 @@ class CoreRuntime implements DambiCore {
     }
     const handle = freezeTree({ planId: data.planId, calls: data.calls, expiresAt: data.expiresAt,
       ...(data.scamCalls === undefined ? {} : { scamCalls: data.scamCalls }),
+      ...(data.kkoriCalls === undefined ? {} : { kkoriCalls: data.kkoriCalls }),
     }) as unknown as CorePlan;
     // Keep only the engine-issued audit fields after Native evicts an expired
     // plan. They are private and can only annotate a fail-closed check result.
@@ -367,7 +394,7 @@ class CoreRuntime implements DambiCore {
     handle.status = "consumed";
   }
 
-  evaluate(plan: CorePlan, facts: FactBatch, scamFacts?: ScamFactBatch): Verdict {
+  evaluate(plan: CorePlan, facts: FactBatch, scamFacts?: ScamFactBatch, kkoriFacts?: KkoriFactBatch): Verdict {
     const handle = this.#ownedHandle(plan);
     if (handle.status === "expired") throw new CoreError("PLAN_EXPIRED", "The plan TTL has expired.");
     const now = this.#config.now();
@@ -391,9 +418,12 @@ class CoreRuntime implements DambiCore {
     // Native consumes its authoritative handle before validating this sentinel,
     // preserving pinned audit metadata even for non-JSON host Facts.
     const scam = copyScamFacts(scamFacts, this.#config.scam?.limits);
+    const kkori = copyKkoriFacts(kkoriFacts, this.#config.kkori?.limits);
     const evaluatedAt = this.#config.now();
     this.#live();
-    const verdict = this.#nativeEvaluation(() => this.#config.scam === undefined
+    const verdict = this.#nativeEvaluation(() => this.#config.kkori !== undefined
+      ? this.#native.evaluate_enriched(handle.planId, copied, JSON.stringify(scam), JSON.stringify(kkori), evaluatedAt, this.#clock)
+      : this.#config.scam === undefined
       ? this.#native.evaluate(handle.planId, copied, evaluatedAt)
       : this.#native.evaluate_scam(handle.planId, copied, JSON.stringify(scam), evaluatedAt, this.#clock));
     if (copyFailure && (verdict.source !== "fail_closed" || verdict.decision !== "deny")) {
@@ -513,6 +543,8 @@ class CoreRuntime implements DambiCore {
     let plan: CorePlan | undefined;
     let batch: unknown;
     let scamOperation: ScamOperation | undefined;
+    let kkoriOperation: KkoriOperation | undefined;
+    let kkoriInput: NativeKkoriInput = { status: "unavailable", reason: "data_missing" };
     let scamInput: NativeScamInputDraft = this.#config.scam === undefined
       ? { status: "not_configured" } : { status: "unavailable", reason: "scam_results_missing" };
     let verdict: Verdict;
@@ -539,6 +571,16 @@ class CoreRuntime implements DambiCore {
         else missing.push(call);
       }
       batch = { planId: plan.planId, results };
+      if (this.#config.kkori && this.#config.fetchKkori) {
+        kkoriOperation = beginKkoriOperation(plan, this.#handles.get(plan)?.policyPlanDeadlineMs,
+          this.#config.kkori.limits, this.#config.limits.maxFactAgeMs, this.#clock,
+          this.#config.fetchKkori, batch as FactBatch, signal);
+        const pending = kkoriOperation.operation;
+        if (pending) {
+          this.#checks.add(pending);
+          void kkoriOperation.promise.then(() => this.#checks.delete(pending));
+        }
+      }
       if (this.#config.scam) {
         scamOperation = beginScamOperation(plan, this.#handles.get(plan)?.policyPlanDeadlineMs,
           this.#config.scam.limits, this.#config.limits.maxFactAgeMs, this.#clock,
@@ -567,13 +609,15 @@ class CoreRuntime implements DambiCore {
       checkAbort(signal);
       // Enforce the combined batch limit too, including cache hits.
       batch = copyJson(batch, "INVALID_REQUEST", this.#config.limits.maxFactBytes);
-      if (scamOperation) {
-        scamOperation.policyReady(batch);
-        scamInput = await scamOperation.promise;
-      }
+      scamOperation?.policyReady(batch);
+      kkoriOperation?.policyReady(batch);
+      [scamInput, kkoriInput] = await Promise.all([
+        scamOperation?.promise ?? Promise.resolve(scamInput),
+        kkoriOperation?.promise ?? Promise.resolve(kkoriInput),
+      ]);
       const evaluatedAt = this.#clock();
       checkAbort(signal);
-      verdict = this.#evaluateCheck(plan, batch, evaluatedAt, "", scamInput);
+      verdict = this.#evaluateCheck(plan, batch, evaluatedAt, "", scamInput, kkoriInput);
       // A synchronous WASM clock callback can cancel after the pre-call check.
       // The consumed handle still supplies metadata for the existing abort path.
       checkAbort(signal);
@@ -581,6 +625,8 @@ class CoreRuntime implements DambiCore {
         this.#cache.put(chain, plan.calls, batch as FactBatch, evaluatedAt);
       }
     } catch (error) {
+      kkoriOperation?.cancel("data_missing");
+      kkoriInput = kkoriOperation?.result ?? kkoriInput;
       scamOperation?.cancel("scam_results_missing");
       scamInput = scamOperation?.result ?? scamInput;
       this.#live(); // A disposed instance rejects, including in-flight checks.
@@ -590,7 +636,7 @@ class CoreRuntime implements DambiCore {
         try { now = this.#config.now(); } catch { /* Fail closed using pinned audit data. */ }
         this.#live();
         try {
-          verdict = this.#evaluateCheck(plan, batch ?? { planId: plan.planId, results: {} }, now, checkFailure(error), scamInput);
+          verdict = this.#evaluateCheck(plan, batch ?? { planId: plan.planId, results: {} }, now, checkFailure(error), scamInput, kkoriInput);
         } catch (finishError) {
           this.#live();
           verdict = failedVerdict(finishError, this.#config.enforcement, handle.metadata);
@@ -602,12 +648,14 @@ class CoreRuntime implements DambiCore {
     return this.#publish(verdict);
   }
 
-  #evaluateCheck(plan: CorePlan, batch: unknown, now: number, failure: string, scam: NativeScamInputDraft): Verdict {
+  #evaluateCheck(plan: CorePlan, batch: unknown, now: number, failure: string, scam: NativeScamInputDraft, kkori: NativeKkoriInput): Verdict {
     const handle = this.#handles.get(plan);
     if (!handle || handle.status !== "active") throw new CoreError("INVALID_PLAN", "Check plan is no longer active.");
     handle.status = "consumed";
     try {
-      return this.#nativeEvaluation(() => this.#config.scam === undefined
+      return this.#nativeEvaluation(() => this.#config.kkori !== undefined
+        ? this.#native.evaluate_check_enriched(handle.planId, JSON.stringify(batch), JSON.stringify(scam), JSON.stringify(kkori), now, failure, this.#clock)
+        : this.#config.scam === undefined
         ? this.#native.evaluate_check(handle.planId, JSON.stringify(batch), now, failure)
         : this.#native.evaluate_check_scam(handle.planId, JSON.stringify(batch),
           JSON.stringify(scam), now, failure, this.#clock));

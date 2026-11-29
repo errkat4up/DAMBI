@@ -2,6 +2,8 @@
   "runtime": [
     "packages/core/tests/check-timing.test.mjs",
     "packages/core/tests/check.test.mjs",
+    "packages/core/tests/kkori.test.mjs",
+    "packages/core/tests/kkori-wallet.test.mjs",
     "packages/core/tests/runtime-json.test.mjs",
     "packages/core/tests/runtime.test.mjs",
     "packages/core/tests/scam-bundle.test.mjs"
@@ -12,6 +14,7 @@
     "packages/core/tests/adapters/fact-provider-core.test.mjs",
     "packages/core/tests/adapters/fact-provider-lifecycle.test.mjs",
     "packages/core/tests/adapters/fact-provider.test.mjs",
+    "packages/core/tests/adapters/kkori.test.mjs",
     "packages/core/tests/adapters/onchain-policy-core.test.mjs",
     "packages/core/tests/adapters/onchain-policy.test.mjs",
     "packages/core/tests/adapters/policy-api-core.test.mjs",
@@ -35,6 +38,14 @@
     "packages/core/tests/scam.test.mjs"
   ],
   "anvil": [
+    "scripts/kkori/issuer.test.mjs",
+    "scripts/kkori/backend-contract.test.mjs",
+    "scripts/kkori/jobs.test.mjs",
+    "scripts/kkori/lifecycle.test.mjs",
+    "scripts/kkori/watch.test.mjs",
+    "scripts/kkori/wallet-bridge.test.mjs",
+    "scripts/kkori/eas.integration.test.mjs",
+    "scripts/kkori/lifecycle.integration.test.mjs",
     "contracts/policy-registry/test/PolicyRegistry.anvil.test.mjs",
     "contracts/policy-registry/test/policy-wallet.anvil.test.mjs"
   ]

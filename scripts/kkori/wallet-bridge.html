@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>담비 꼬리 · 지갑 승인</title><link rel="stylesheet" href="/wallet-bridge.css"><script type="module" src="/wallet-bridge-ui.mjs"></script></head>
+<body><main>
+<p class="eyebrow">DAMBI · KKORI</p><h1>꼬리 인증서 지갑 승인</h1>
+<p>아래 거래를 확인한 뒤 선택한 지갑에서 최종 승인합니다. 이 페이지는 개인키를 요청하지 않습니다.</p>
+<section><h2>1. 지갑 연결</h2>
+<label for="provider">사용할 지갑</label><select id="provider"><option value="">지갑을 찾는 중…</option></select>
+<div class="buttons"><button id="connect">선택한 지갑 연결</button><button id="switch" disabled>GIWA Sepolia로 전환</button></div>
+<p id="connection">지갑을 선택해 연결하세요.</p></section>
+<section><h2>2. 거래 내용 확인</h2><p id="state" role="status">로컬 발급 도구의 요청을 기다리고 있습니다.</p>
+<dl id="details"></dl><details><summary>정확한 거래 데이터 보기</summary><pre id="transaction"></pre></details>
+<label class="consent"><input type="checkbox" id="review" disabled>위 거래의 체인·발행자·대상·내용을 확인했습니다.</label>
+<button id="approve" disabled>지갑에서 거래 검토하기</button>
+<p class="muted">ETH 전송액은 0입니다. 네트워크 수수료는 별도이며 지갑에서 최종 확인합니다. 등록과 인증서 발급은 각각 별도 거래입니다.</p>
+</section><section><h2>처리 결과</h2><pre id="result" aria-live="polite"></pre></section>
+</main></body></html>

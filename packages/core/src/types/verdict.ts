@@ -5,6 +5,7 @@
 
 import type { FactResult } from "../ports/fact.js";
 import type { CoreDiagnostic } from "./errors.js";
+import type { KkoriReport } from "./kkori.js";
 import type { ScamReport } from "./scam.js";
 
 /** Complete API audit fields, or an explicit reason they cannot be supplied. */
@@ -87,6 +88,8 @@ export interface Verdict {
   metadata: VerdictMetadata;
   /** Independent advisory result; insufficient never implies safe. */
   scam?: ScamReport;
+  /** Attestation verification and asset risk never replace transaction policies. */
+  kkori?: KkoriReport;
 }
 
 /**
@@ -125,5 +128,5 @@ export interface MatchedPolicy {
    * 과하게 열려 있었고, 초안 verdict.ts에는 필드 자체가 빠져 있었다.)
    * `"scam"`은 독립 스캠 분석이 추가한 advisory 경고 근거이며 Cedar 거부가 아니다.
    */
-  origin: "action" | "tx" | "engine_error" | "scam";
+  origin: "action" | "tx" | "engine_error" | "scam" | "kkori";
 }
