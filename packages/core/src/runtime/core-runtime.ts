@@ -19,6 +19,7 @@ import { beginScamOperation, copyScamFacts, type ScamOperation } from "./scam-ru
 
 interface OwnedConfig {
   readonly nativeJson: string;
+  readonly decoderArtifact: string;
   readonly limits: CoreLimits;
   readonly now: () => number;
   readonly fetchPolicy: (options: CallOptions) => Promise<SignedPolicyBundle>;
@@ -115,9 +116,10 @@ function ownConfig(input: CoreConfig): OwnedConfig {
     const owned = copyJson(nativeConfig, "INVALID_CONFIG", Number.MAX_SAFE_INTEGER) as {
       decoderSnapshot: { artifact?: string };
     };
-    // The immutable artifact has already passed its exact UTF-8 and Unicode checks.
-    // Attach it after copying caller-owned data to avoid walking it a second time.
-    owned.decoderSnapshot.artifact = artifact;
+    // Keep the strict native config small. The original immutable string has
+    // already passed exact UTF-8/Unicode checks and travels as its own argument,
+    // never through JSON escaping or a second config scan.
+    owned.decoderSnapshot.artifact = "";
     const nativeJson = JSON.stringify(owned);
     const ports = record(field(source, "ports", true, "INVALID_CONFIG"), "INVALID_CONFIG");
     const policyPort = field(ports, "policy", true, "INVALID_CONFIG");
@@ -128,6 +130,7 @@ function ownConfig(input: CoreConfig): OwnedConfig {
     const getNow = clock === undefined ? Date.now : method(clock, "now");
     return {
       nativeJson,
+      decoderArtifact: artifact,
       limits: Object.freeze(limits),
       scam,
       hooks: captureHooks(field(source, "hooks", false, "INVALID_CONFIG")),
@@ -645,7 +648,9 @@ async function initializeOwnedCore(
   checkAbort(signal);
   let native: NativeCore | undefined;
   try {
-    native = new ready.module.WasmCore(config.nativeJson, ready.policy, config.now());
+    native = ready.module.WasmCore.with_decoder_snapshot(
+      config.nativeJson, ready.policy, config.decoderArtifact, config.now(),
+    );
     checkAbort(signal);
     const core = new CoreRuntime(native, config);
     if (config.scam && config.fetchScamBundle) {

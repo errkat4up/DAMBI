@@ -25,6 +25,7 @@ export interface NativeCore {
 
 export interface NativeCoreConstructor {
   new(configJson: string, policyJson: string, nowMs: number): NativeCore;
+  with_decoder_snapshot(configJson: string, policyJson: string, artifact: string, nowMs: number): NativeCore;
 }
 
 export interface NativePlan {
