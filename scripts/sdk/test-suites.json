@@ -22,6 +22,7 @@
     "packages/core/tests/adapters/scam-data-probe.test.mjs",
     "packages/core/tests/adapters/scam-fact-provider.test.mjs",
     "packages/core/tests/adapters/scam-history-store.test.mjs",
+    "packages/core/tests/adapters/scam-host-timing.test.mjs",
     "packages/core/tests/adapters/scam-pool-creation.test.mjs",
     "packages/core/tests/adapters/scam-pool-history.test.mjs",
     "packages/core/tests/adapters/scam-profile-codec.test.mjs",

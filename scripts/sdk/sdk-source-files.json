@@ -20,6 +20,8 @@
     { "from": "scripts/sdk/balance-policy-fixture.mjs" },
     { "from": "scripts/sdk/verify-evm-fact.mjs" },
     { "from": "scripts/sdk/scam-analysis-probe.mjs" },
+    { "from": "scripts/sdk/scam-host-timing.mjs" },
+    { "from": "scripts/sdk/scam-host-timing-probe.mjs" },
     { "from": "scripts/sdk/scam-data-probe.mjs" },
     { "from": "scripts/sdk/scam-data-probe-session.mjs" },
     { "from": "scripts/sdk/scam-sw-diagnostic.mjs" },
