@@ -1,4 +1,23 @@
 {
+  "onchain": {
+    "changed": "Changed policies",
+    "same": "Contents and order unchanged",
+    "title": "On-chain publication approval",
+    "slug": "Policy or set listing slug",
+    "preview": "Review current version",
+    "loading": "Loading version…",
+    "current": "Policy contents for review",
+    "previous": "Previous on-chain version {{version}}",
+    "approve": "Approve this version for publication",
+    "refresh": "Refresh",
+    "transaction": "Transaction",
+    "status": {
+      "pending": "Awaiting admin approval",
+      "approved": "Approved · awaiting publication",
+      "claimed": "Publication in progress",
+      "finalized": "Finalized on chain"
+    }
+  },
   "page": {
     "allListings": "All listings",
     "marketHome": "Market home"

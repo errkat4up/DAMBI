@@ -50,6 +50,7 @@ pub mod logging;
 pub mod market_dto;
 pub mod market_handlers;
 pub(crate) mod methods;
+mod onchain_releases;
 pub mod read_handlers;
 pub mod readiness;
 pub mod scam;

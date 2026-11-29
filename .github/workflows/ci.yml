@@ -162,6 +162,22 @@ jobs:
         run: cargo doc --manifest-path crates/policy-server/Cargo.toml --locked --workspace --no-deps --all-features
 
   # Rust 잡과 의존이 없으므로 병렬로 돈다. extension은 wasm과 core의 산출물을 재사용한다.
+      - name: Package the tested Hub binaries for local-chain integration
+        if: needs.changes.outputs.core != 'false'
+        run: |
+          cargo build --manifest-path crates/policy-server/Cargo.toml --locked -p policy-server --bin policy-server --bin migrate
+          mkdir -p "$RUNNER_TEMP/hub-bin"
+          for bin in policy-server migrate; do
+            strip "crates/policy-server/target/debug/$bin" -o "$RUNNER_TEMP/hub-bin/$bin"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.core != 'false'
+        with:
+          name: hub-integration-binaries
+          path: ${{ runner.temp }}/hub-bin/
+          if-no-files-found: error
+
   wasm:
     name: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name && github.event.label.name != 'ci:full' && 'ignored-label-wasm' || 'wasm' }}
     needs: changes
@@ -462,7 +478,7 @@ jobs:
   # No second Rust/WASM build or external policy/RPC service is needed.
   core-consumers:
     name: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name && github.event.label.name != 'ci:full' && 'ignored-label-core-consumers' || 'core-consumers' }}
-    needs: [changes, core]
+    needs: [changes, core, rust-server]
     if: ${{ always() && !cancelled() && !(github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name && github.event.label.name != 'ci:full') && needs.core.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.core-consumers != 'false') }}
     runs-on: ubuntu-latest
     steps:
@@ -504,7 +520,7 @@ jobs:
           version: v1.5.1
 
       - name: Install registry publisher dependencies
-        run: npm ci --prefix registryV2 --ignore-scripts --no-audit --no-fund
+        run: npm ci --prefix registryV2 --no-audit --no-fund
 
       - name: Test the registry and wallet against Anvil
         env:
@@ -522,3 +538,32 @@ jobs:
           done
           test "$(cast chain-id --rpc-url "$DAMBI_TEST_RPC_URL")" = 31337
           npm run core:test:anvil
+
+      - uses: actions/download-artifact@v4
+        if: needs.rust-server.result == 'success'
+        with:
+          name: hub-integration-binaries
+          path: ${{ runner.temp }}/hub-bin
+
+      - name: Hub approval and local-chain publication
+        if: needs.rust-server.result == 'success'
+        env:
+          DAMBI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:25432/postgres
+          DAMBI_TEST_RPC_URL: http://127.0.0.1:28545
+          DAMBI_TEST_POLICY_SERVER_BIN: ${{ runner.temp }}/hub-bin/policy-server
+        run: |
+          set -euo pipefail
+          tar -xzf "$DAMBI_TEST_CORE_TARBALL" -C "$RUNNER_TEMP/core-consumer-package"
+          mv "$RUNNER_TEMP/core-consumer-package/package/dist" packages/core/dist
+          chmod +x "$RUNNER_TEMP"/hub-bin/*
+          docker run -d --rm --name hub-test-postgres -p 127.0.0.1:25432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16
+          anvil --host 127.0.0.1 --port 28545 --silent &
+          anvil_pid=$!
+          trap 'kill "$anvil_pid" || true; docker stop hub-test-postgres >/dev/null' EXIT
+          for attempt in {1..40}; do
+            if pg_isready -d "$DAMBI_TEST_DATABASE_URL" && cast chain-id --rpc-url "$DAMBI_TEST_RPC_URL"; then break; fi
+            sleep 1
+          done
+          POLICY_DB_MIGRATIONS_DIR="$PWD/crates/policy-server/db/migrations" DATABASE_URL="$DAMBI_TEST_DATABASE_URL" "$RUNNER_TEMP/hub-bin/migrate"
+          npm run --prefix registryV2 test:hub-publisher
+          node --test contracts/policy-registry/test/hub-publication.anvil.test.mjs

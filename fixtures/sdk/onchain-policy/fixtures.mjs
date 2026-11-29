@@ -76,10 +76,10 @@ export async function loadIntegration() {
   assert.equal(keys.test_only, true);
   const artifact = JSON.stringify({ schema_version: 1, bundles: [decoder] });
   const decoderSnapshot = { artifact, expectedDigest: `0x${createHash("sha256").update(artifact).digest("hex")}` };
-  function signed(sequence, kind = "deny") {
+  function signed(sequence, kind = "deny", profile = "default") {
     const payload = JSON.stringify({
       ...(kind === "deny" ? input.denyDraft : input.allowDraft),
-      sequence, issued_at: NOW / 1000, expires_at: NOW / 1000 + 3600,
+      profile, sequence, issued_at: NOW / 1000, expires_at: NOW / 1000 + 3600,
       registry_ref: input.registryRef,
     });
     return { sequence, payload, keyId: keys.policy.key_id,
@@ -87,10 +87,10 @@ export async function loadIntegration() {
         key: keys.policy.private_key_pkcs8_pem, dsaEncoding: "ieee-p1363",
       }).toString("base64") };
   }
-  function config(policy, rpc) {
+  function config(policy, rpc, profile = "default") {
     return {
       decoderSnapshot,
-      trust: { ...input.trust, env: "staging", profile: "default", keys: [{
+      trust: { ...input.trust, env: "staging", profile, keys: [{
         keyId: keys.policy.key_id, role: "policy", publicKeySpkiBase64: keys.policy.public_key_spki_b64,
       }] },
       limits: {
