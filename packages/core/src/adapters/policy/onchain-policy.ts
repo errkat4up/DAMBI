@@ -13,7 +13,8 @@ export interface OnchainPolicySourceOptions {
   /** Exact deployed runtime bytes, pinned independently of the RPC response. */
   readonly expectedRuntimeCode: string;
   readonly env: "staging" | "production";
-  readonly profile: "default";
+  /** A curated default bundle or one Hub listing's lowercase, hyphenated UUID. */
+  readonly profile: "default" | `hub-${string}`;
   /** No implicit default and no latest fallback. */
   readonly finality: "safe" | "finalized";
   readonly maxResponseBytes: number;
@@ -43,6 +44,7 @@ const hex = (value: unknown): value is string =>
   typeof value === "string" && /^0x(?:[0-9a-fA-F]{2})*(?![\s\S])/.test(value);
 const hash = (value: unknown): value is string =>
   typeof value === "string" && /^0x[0-9a-fA-F]{64}(?![\s\S])/.test(value);
+const hubProfile = /^hub-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])/;
 const lowercaseHex = (value: string): `0x${string}` => `0x${value.slice(2).toLowerCase()}`;
 const word = (value: number | bigint): string => BigInt(value).toString(16).padStart(64, "0");
 const bytesHex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -186,7 +188,8 @@ function configure(input: OnchainPolicySourceOptions) {
         || typeof options.registryAddress !== "string" || !/^0x[0-9a-fA-F]{40}(?![\s\S])/.test(options.registryAddress)
         || /^0x0{40}$/.test(options.registryAddress) || !hex(options.expectedRuntimeCode)
         || options.expectedRuntimeCode === "0x"
-        || !["staging", "production"].includes(options.env) || options.profile !== "default"
+        || !["staging", "production"].includes(options.env)
+        || typeof options.profile !== "string" || !(options.profile === "default" || hubProfile.test(options.profile))
         || !["safe", "finalized"].includes(options.finality)) throw new Error();
     for (const value of [options.maxResponseBytes, options.timeoutMs, options.maxBlockAgeMs,
       options.maxStateAgeMs, options.refreshIntervalMs]) if (!integer(value, 1)) throw new Error();

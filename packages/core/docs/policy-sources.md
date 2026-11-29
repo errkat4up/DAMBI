@@ -152,6 +152,8 @@ schedule needs separate operational confirmation.
 
 `createOnchainPolicySource` is available from `@dambi/core/adapters`. The registry RPC and transaction-chain Fact RPC are independent. Configure the registry chain/address, pinned runtime code, finality and freshness bounds locally. The adapter reads state and original signed policy bytes at one EIP-1898 block hash; Core verifies the signature, registry binding, version and validity.
 
+Use `profile: "default"` for the curated bundle. For a Hub listing, set both the adapter's `profile` and Core's `trust.profile` to `hub-<listing UUID>`, using the lowercase, hyphenated UUID. Each listing has its own sequence and must have an active publication for that profile.
+
 Use GIWA testnet for the planned registry deployment and a separate Ethereum mainnet RPC for transaction analysis. Endpoint configuration can change without replacing Core. Actual RPC support, deployment and operating budgets require their own acceptance checks.
 
 Hosts refresh on startup/resume and use `refreshDue()` as a scheduling hint. Confirmed revocation or an expired observation invalidates evaluation; a failed refresh does not extend the previous observation. `expires_at: null` on a registry-bound policy does not require periodic re-signing. Explicit expiry and registry observation freshness still apply.

@@ -30,6 +30,12 @@ export function selectJobs(changes) {
       if (status === "A" || status === "M") continue;
       return full("Documentation removed or file type changed");
     }
+    // The Hub end-to-end test consumes the built policy server and Core package together.
+    if ((path.startsWith("crates/policy-server/") && /(?:onchain_releases|market_handlers|market_dto|stores\/market|server\/src\/app\.rs)/.test(path))
+        || path === "packages/core/src/adapters/policy/onchain-policy.ts") {
+      selected.add("rust-server");
+      selected.add("core");
+    }
     if (path.startsWith("packages/core/") || path.startsWith("examples/sdk-adapters/")
         || path.startsWith("scripts/sdk/consumer-tools/")
         || /^scripts\/sdk\/consumer-[^/]+\.mjs$/.test(path)
