@@ -7,8 +7,8 @@ info:
     browser-extension local state. Public routes (`/health`, `/docs`,
     `/readyz`, `/openapi.yaml`, `/auth/google`, `/auth/google/callback`,
     `/auth/refresh`)
-    are open; everything else requires `Authorization: Bearer <jwt>` where
-    the JWT is obtained from the Google OAuth flow.
+    are open. User routes use an access JWT obtained through Google OAuth.
+    Operator dispatch routes require a release-specific grant and operator credentials.
 
     Notes:
     - Addresses are accepted in any case and stored as lowercase `0x…`.
@@ -635,6 +635,80 @@ paths:
         "403": { description: Administrator and operator credentials required }
         "422": { description: Invalid target or cursor }
 
+  /market/listings/id/{id}/versions/{ver}/onchain/dispatch-grant:
+    post:
+      tags: [market]
+      summary: Delegate one approved GIWA dispatch as a market administrator
+      description: A grant is bound to one listing, immutable version, content digest and dispatch attempt. Its expiry is the earlier of the administrator's access expiry and 45 minutes. Requests for a previous submitted version can recover its original dispatch.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: ver, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GiwaDispatchTarget" }
+      responses:
+        "200":
+          description: Delegated publication authority
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grant, dispatchId, expiresAt]
+                properties:
+                  grant: { type: string, description: Opaque confidential dispatch grant }
+                  dispatchId: { type: string, format: uuid }
+                  expiresAt: { type: integer, format: int64, description: Unix seconds }
+        "401": { description: Missing or expired administrator session }
+        "403": { description: Current market administrator required }
+        "409": { description: No matching approved release or recorded dispatch }
+        "422": { description: Invalid GIWA target or digest }
+
+  /market/onchain/dispatch/{id}/{ver}/{operation}:
+    post:
+      tags: [market]
+      summary: Read, claim or reconcile the exact delegated GIWA dispatch
+      description: The issuer must still be a market administrator. Every operation requires the exact content digest. Claim, finalize and fail require the bound dispatchId, sequence and intentDigest. Finalize and fail also require the previously verified transactionHash, blockHash and blockNumber.
+      security:
+        - registryDispatchGrant: []
+          registryOperatorToken: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: ver, in: path, required: true, schema: { type: string } }
+        - { name: operation, in: path, required: true, schema: { type: string, enum: [approved, claim, finalize, fail] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/GiwaDispatchTarget" }
+                - type: object
+                  properties:
+                    dispatchId: { type: string, format: uuid }
+                    sequence: { type: integer, minimum: 1 }
+                    intentDigest: { type: string }
+                    transactionHash: { type: string }
+                    blockHash: { type: string }
+                    blockNumber: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Existing Hub release view with the grant's bound dispatch ID
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grantDispatchId, listingId, version, state, contentJson, contentDigest]
+                properties:
+                  grantDispatchId: { type: string, format: uuid }
+        "401": { description: Missing, invalid or expired dispatch grant }
+        "403": { description: Invalid operator credential, scope or current administrator role }
+        "409": { description: Missing approval or conflicting dispatch or receipt }
+        "422": { description: Invalid target or operation fields }
+
   /market/listings/id/{id}/versions/{ver}/onchain/{operation}:
     post:
       tags: [market]
@@ -1046,6 +1120,8 @@ paths:
 
 components:
   securitySchemes:
+    registryDispatchGrant: { type: apiKey, in: header, name: X-Registry-Dispatch-Grant }
+    registryOperatorToken: { type: apiKey, in: header, name: X-Registry-Operator-Token }
     bearerAuth:
       type: http
       scheme: bearer
@@ -1064,6 +1140,14 @@ components:
       example: "0xd8da6bf26964af9d7eed9e03e53415d37aa96045"
 
   schemas:
+    GiwaDispatchTarget:
+      type: object
+      required: [chainId, registry, env, contentDigest]
+      properties:
+        chainId: { type: integer, enum: [91342] }
+        registry: { type: string, description: "GIWA PolicyRegistry at 0x5a1bbdbbb93260f5a9d2db4043b8f120664620a7" }
+        env: { type: string, enum: [staging] }
+        contentDigest: { type: string, pattern: "^0x[0-9a-fA-F]{64}$" }
     AuditEvent:
       type: object
       additionalProperties: false

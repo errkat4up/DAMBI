@@ -1546,6 +1546,7 @@ mod tests {
 
     fn auth_user(id: &str) -> AuthUser {
         AuthUser {
+            expires_at: i64::MAX,
             user_id: id.to_owned(),
             email: format!("{id}@example.com"),
         }

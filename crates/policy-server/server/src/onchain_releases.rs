@@ -1,6 +1,8 @@
 //! Version-specific administrator approvals for the existing registry publisher.
 //! A Hub listing has no release permission until its exact executable bytes and
 //! destination have an approval. The operator verifies the chain before finalizing.
+pub(crate) mod grants;
+
 use std::collections::HashSet;
 use std::str::FromStr;
 
@@ -30,6 +32,8 @@ pub(crate) enum Operation {
     Preview,
     Approve,
     Approved,
+    #[serde(skip)]
+    FrozenDispatch,
     Claim,
     Finalize,
     Fail,
@@ -267,7 +271,10 @@ async fn release(
     let mut tx = pool.begin().await?;
     // Lock the same listing as create_version/archive, and lock the actual
     // version row (the seed importer can replace it in place).
-    let (content, digest) = if matches!(op, Operation::Finalize | Operation::Fail) {
+    let (content, digest) = if matches!(
+        op,
+        Operation::Finalize | Operation::Fail | Operation::FrozenDispatch
+    ) {
         (None, req.content_digest.as_deref().unwrap().to_owned())
     } else {
         let source = query(
@@ -357,6 +364,9 @@ async fn release(
         "env":req.env,"profile":format!("hub-{id}"), "contentDigest":digest,"contentJson":content,"state":"pending"});
     if let Some(row) = existing {
         let dispatch_id = row.get::<Option<Uuid>, _>("dispatch_id");
+        if op == Operation::FrozenDispatch && dispatch_id.is_none() {
+            return Err(Error::Conflict("no recorded dispatch for recovery"));
+        }
         let sequence = row.get::<Option<i64>, _>("sequence");
         let intent_digest = row.get::<Option<String>, _>("intent_digest");
         let tx_hash = row.get::<Option<String>, _>("transaction_hash");

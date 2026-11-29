@@ -22,6 +22,7 @@ use crate::auth::jwt::{self, Claims};
 pub struct AuthUser {
     pub user_id: String,
     pub email: String,
+    pub expires_at: i64,
 }
 
 impl From<Claims> for AuthUser {
@@ -29,6 +30,7 @@ impl From<Claims> for AuthUser {
         Self {
             user_id: c.sub,
             email: c.email,
+            expires_at: c.exp,
         }
     }
 }
