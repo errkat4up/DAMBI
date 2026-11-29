@@ -13,7 +13,7 @@ const addressWord = (value) => `0x${value.slice(2).padStart(64, "0")}`;
 export function scamProviderRpcFixture({ now, chainId, factory, pool, token, quoteToken, failure } = {}) {
   const calls = [];
   const referenceHeight = 1_000n;
-  const head = referenceHeight + 2n;
+  let head = referenceHeight + 2n;
   const originSec = BigInt(now / 1_000) - head;
   const header = (n) => ({ number: quantity(n), hash: blockHash(n), parentHash: blockHash(n - 1n),
     timestamp: quantity(originSec + n) });
@@ -70,6 +70,11 @@ export function scamProviderRpcFixture({ now, chainId, factory, pool, token, quo
   };
   return {
     calls, get failureObserved() { return failureObserved; },
+    advanceBlock(reserveQuote) {
+      head += 1n;
+      now += 1_000;
+      if (reserveQuote !== undefined) logs.push(sync(head, reserveQuote));
+    },
     rpc: { chainId, endpoint: { rpcUrl: "https://rpc.invalid/sf4-5" }, factories: [factory], quoteTokens: [quoteToken],
       fetch, clock: { now: () => now },
       limits: { maxRequests: 100, maxResponseBytes: 65_536, maxTotalResponseBytes: 1_000_000,

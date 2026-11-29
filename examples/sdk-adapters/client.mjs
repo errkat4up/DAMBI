@@ -80,6 +80,50 @@ export async function createAdapterCore(settings, options) {
   }, options);
 }
 
+// A fresh check gets a new plan ID, block reference and collection timestamps.
+// Approval follows the signed configuration and the risk evidence shown to the user.
+/** @param {import("@dambi/core").MethodVerification} method */
+function verificationScope(method) {
+  return { history: method.history, stateBinding: method.stateBinding, timeSources: method.timeSources };
+}
+
+/** @param {import("@dambi/core").RuleResult["evidence"]} evidence
+ * @param {import("@dambi/core").RuleSpec["kind"] | undefined} kind
+ * @param {number | undefined} asOf */
+function approvalEvidence(evidence, kind, asOf) {
+  // Count rules report a sliding lookback ending at this check. Keep its length and
+  // the exact event times. A density/drop rule's chosen event window is itself evidence.
+  if ((kind !== "change_count" && kind !== "event_count") || !evidence
+      || typeof evidence !== "object" || !("window" in evidence)) return evidence;
+  const window = evidence.window;
+  if (!window || typeof window !== "object" || !("startMs" in window) || !("endMs" in window)
+      || typeof window.startMs !== "number" || typeof window.endMs !== "number" || window.endMs !== asOf) return evidence;
+  return { ...evidence, window: { durationMs: window.endMs - window.startMs } };
+}
+
+/** @param {import("@dambi/core").Verdict} verdict */
+function approvalContent(verdict) {
+  const { decision, source, enforcement, reasons, diagnostics, metadata, scam } = verdict;
+  return { decision, source, enforcement, reasons, diagnostics, metadata,
+    scam: scam && { ...scam, targets: scam.targets.map(({ subject, status, reasons, analysisMode, age, rules, binding }) => {
+      const verification = binding?.verification;
+      const preset = binding && scam.pinned?.candidates[binding.selectedPreset];
+      return { subject, status, reasons, analysisMode,
+        age: age?.kind === "unknown" ? age : age?.kind,
+        preset: binding && [binding.selectedPreset, binding.selectionReason, binding.effectiveSettingsHash, binding.builderVersion],
+        verification: verification?.status === "declared"
+          ? [verificationScope(verification.poolHistory), verificationScope(verification.tokenProfile)]
+          : verification?.status,
+        rules: rules.map(({ coverage, evidence, ...rule }) => {
+          const kind = preset?.rules.find(item => item.id === rule.ruleId)?.kind;
+          return { ...rule, evidence: approvalEvidence(evidence, kind, binding?.toMs),
+            missing: coverage.missing, unavailable: coverage.unavailable };
+        }),
+      };
+    }) },
+  };
+}
+
 // Example host for normalized transactions. readCurrent returns the wallet's current
 // account, chainId and unsigned request for this one pending interaction. The caller
 // owns the UI, a per-request abort/deadline signal, and the selected coverage policy.
@@ -157,7 +201,9 @@ export async function mediateWalletTransaction({ core, readCurrent, confirm, for
     const fresh = await core.check(first.request, { signal });
     if (signal.aborted) return stopped();
     if (disposition(fresh) === "stop") return { status: "blocked", verdict: fresh };
-    if (JSON.stringify(display(fresh)) !== JSON.stringify(display(result))) return { status: "review_again", verdict: fresh };
+    if (JSON.stringify(approvalContent(fresh)) !== JSON.stringify(approvalContent(result))) {
+      return { status: "review_again", verdict: fresh };
+    }
   }
   current = read();
   if (!same(current)) return changed(current);

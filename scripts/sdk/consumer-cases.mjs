@@ -88,9 +88,10 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
     limits: { timeoutMs: 2500, maxCalls: 4, maxTargets: 1, maxRequestBytes: 100_000, maxResultBytes: 1_000_000 },
   });
   let giwaFactFetches = 0;
+  let activeScamBundle = giwa.bundle;
   core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
     enforcement: settings.enforcement, scam: giwa.config, ports: {
-      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => giwa.bundle },
+      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => activeScamBundle },
       fact: { async fetch(calls, context) {
         giwaFactFetches++;
         return facts.fetch(calls, context);
@@ -182,6 +183,56 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
     equal(target.rules.map(({ ruleId, state, evidence }) => [ruleId, state, evidence?.observed, evidence?.coverageBps]),
       [["r1", "fired", 2, 10_000]], "two reserve changes must fire the signed rule");
     await passed("recorded GIWA raw swap + synthetic RPC executes the packaged real algorithm and fires r1");
+    const context = { request: giwa.request, account: giwa.request.from, chainId: giwa.request.chainId };
+    for (const change of ["empty block", "signed bundle", "new Sync"]) {
+      let prompts = 0;
+      const forwarded = [];
+      const shownSequence = change === "new Sync" ? "2" : "1";
+      const flow = await mediateWalletTransaction({
+        core, readCurrent: () => context, signal: AbortSignal.timeout(10_000),
+        async confirm({ result }) {
+          prompts++;
+          equal(forwarded.length, 0, "pending scam warning must withhold the wallet call");
+          equal(result.scam.pinned.bundleSequence, shownSequence, "show current signed bundle before approval");
+          const shown = result.scam.targets[0];
+          equal(shown.rules.map(({ ruleId, state }) => [ruleId, state]),
+            [["r1", "fired"]], "present the fired GIWA rule");
+          const initialBlock = BigInt(target.binding.reference.block.number);
+          equal(shown.binding.reference.block.number, String(initialBlock + (change === "empty block" ? 0n : 1n)),
+            "after an empty block the interaction sees the next confirmed reference");
+          equal(shown.rules[0].evidence.events, target.rules[0].evidence.events, "same two risk events at either height");
+          if (change === "signed bundle") {
+            activeScamBundle = giwa.replacement;
+            await core.refreshScam();
+          } else if (change === "new Sync") {
+            raw.advanceBlock(1_300);
+            // The bundle requires two later blocks before the Sync can be observed.
+            raw.advanceBlock();
+            raw.advanceBlock();
+          } else {
+            raw.advanceBlock();
+          }
+          return true;
+        },
+        async forward(request) { forwarded.push(request); },
+      });
+      equal(prompts, 1, "show exactly one warning per interaction");
+      if (change === "signed bundle") {
+        equal([flow.status, forwarded.length], ["review_again", 0], "new signed scam bundle needs a new approval");
+        equal(flow.verdict.scam.pinned.bundleSequence, "2", "recheck used replacement signed bundle");
+      } else if (change === "new Sync") {
+        equal([flow.status, forwarded.length], ["review_again", 0], "a new risk event needs a new approval");
+        equal(flow.verdict.scam.pinned.bundleSequence, shownSequence, "risk changed within the same signed bundle");
+        const [rule] = flow.verdict.scam.targets[0].rules;
+        equal([rule.ruleId, rule.state, rule.evidence.observed], ["r1", "fired", 3], "same fired rule now counts three events");
+        equal(rule.evidence.events.slice(0, 2), target.rules[0].evidence.events, "old risk events remain in the new window");
+        equal(rule.evidence.events.length, 3, "the recheck includes the new Sync event");
+      } else {
+        equal([flow.status, forwarded.length], ["forwarded", 1], "approved unchanged r1 warning forwards exactly once");
+        equal(forwarded[0], giwa.request, "downstream receives the checked GIWA transaction");
+      }
+    }
+    await passed("unchanged GIWA warning forwards once; a replacement signed bundle or new risk event requires fresh review");
   } finally { core.dispose(); }
 
   core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,

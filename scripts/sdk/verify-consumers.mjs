@@ -63,7 +63,7 @@ async function giwaConsumerFixture() {
     bucketMs: 1000, gridOriginMs: 0, warmupSec: 1, maxDataAgeSec: 30 };
   const presetId = "giwa-consumer";
   const now = Date.now();
-  const payload = JSON.stringify({ kind: "scam_bundle", schema: "0.1", sequence: "1",
+  const draft = { kind: "scam_bundle", schema: "0.1",
     issuedAtMs: now - 1000, expiresAtMs: now + 7_200_000, env: "staging", profile: "default",
     compatibility: { engineRange: "*", builderRange: "dambi-v2/2", contractVersion: "0.1",
       algorithm: { id: "dambi.scam.window-rules", version: "0.2.0", contractVersion: 2 } },
@@ -72,16 +72,20 @@ async function giwaConsumerFixture() {
     presets: [{ id: presetId, purpose: "demo",
       selection: { ageThresholdSec: 60, unknownAge: "new_provisional_insufficient" },
       newMarket: { ...candidate, id: "new" }, established: { ...candidate, id: "established" } }],
-    templates: {}, model: null });
+    templates: {}, model: null };
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-  const signature = sign("sha256", Buffer.from(payload), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64");
+  function signBundle(sequence) {
+    const payload = JSON.stringify({ ...draft, sequence });
+    const signature = sign("sha256", Buffer.from(payload), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64");
+    return { payload, signature };
+  }
   const publicKeySpkiBase64 = publicKey.export({ format: "der", type: "spki" }).toString("base64");
   return {
     request: requestFor("0x212c9856eee05e3dc92710267106842dcd44eb624668998b9079272136185cb9"),
     unrelated: requestFor("0x55f28ca8295e4526361edfc735b3eedb69052051591c52d98fac06b278ef3578"),
     subject: { chainId, venue: "uniswap_v2", factory: swap.factory, pool: swap.pool, token, quoteToken },
     boundaries: boundaries.cases,
-    bundle: { payload, signature },
+    bundle: signBundle("1"), replacement: signBundle("2"),
     config: { settings: { enabled: true, presetId, overrides: [], additionalRules: [], locale: "ko" },
       trust: { env: "staging", profile: "default", keys: [{ role: "scam", keyId: "consumer", publicKeySpkiBase64 }] },
       limits: { scamTimeoutMs: 2500, scamEvalReserveMs: 200, maxBundleBytes: 100_000,
