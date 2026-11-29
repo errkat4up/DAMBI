@@ -11,25 +11,6 @@ const root = await realpath(fileURLToPath(new URL("../../", import.meta.url)));
 const manifest = JSON.parse(await readFile(new URL("./sdk-source-files.json", import.meta.url), "utf8"));
 const forbidden = ["browser-extension", "crates/policy-server", "crates/policy-engine-wasm", "registryV2"];
 const generated = new Set([".git", "target", "node_modules", "dist", "pkg", ".cache"]);
-const runtimeTests = [
-  "packages/core/tests/runtime.test.mjs",
-  "packages/core/tests/check.test.mjs",
-  "packages/core/tests/scam-bundle.test.mjs",
-  "packages/core/tests/adapters/scam-pool-history.test.mjs",
-  "packages/core/tests/adapters/scam-pool-creation.test.mjs",
-  "packages/core/tests/adapters/scam-token-profile.test.mjs",
-  "packages/core/tests/adapters/scam-fact-provider.test.mjs",
-  "packages/core/tests/adapters/scam-analysis-probe.test.mjs",
-  "packages/core/tests/adapters/scam-data-probe.test.mjs",
-  "packages/core/tests/adapters/scam-sw-diagnostic.test.mjs",
-  "packages/core/tests/adapters/policy-api.test.mjs",
-  "packages/core/tests/adapters/policy-api-core.test.mjs",
-  "packages/core/tests/adapters/evm-rpc.test.mjs",
-  "packages/core/tests/adapters/fact-provider.test.mjs",
-  "packages/core/tests/adapters/fact-provider-lifecycle.test.mjs",
-  "packages/core/tests/adapters/fact-provider-core.test.mjs",
-  "packages/core/tests/adapters/evm-fact-probe.test.mjs",
-];
 const keep = process.argv.includes("--keep");
 const args = process.argv.slice(2);
 const phase = args.includes("--ci-prepare") ? "prepare" : args.includes("--ci-verify") ? "verify" : "all";
@@ -189,13 +170,9 @@ async function verify() {
   await run(process.execPath, ["scripts/sdk/verify-decoder-generation.mjs", "--install-product"]);
   await run(process.execPath, ["scripts/sdk/build-decoders.mjs"]);
   await run(process.execPath, [...yarn, "core:test:types"]);
-  for (const file of runtimeTests) {
-    const output = await run(process.execPath, ["--test", "--test-reporter=tap", file]);
-    if (!/^# tests [1-9]\d*$/m.test(output)
-        || !["fail", "cancelled", "skipped", "todo"].every((name) => new RegExp(`^# ${name} 0$`, "m").test(output))) {
-      throw new Error(`${file} must run nonempty tests without skips or failures`);
-    }
-  }
+  await run(process.execPath, ["scripts/sdk/run-tests.mjs", "--inventory", "runtime", "adapters"]);
+  await run(process.execPath, ["scripts/sdk/build-scam-test-wasm.mjs"]);
+  await run(process.execPath, ["scripts/sdk/run-tests.mjs", "wasm-fixtures"]);
   // Package the already verified isolated build once. The separate consumer
   // job installs this exact tarball; it does not rebuild WASM in another job.
   await mkdir(join(isolated, "artifacts"), { recursive: true });

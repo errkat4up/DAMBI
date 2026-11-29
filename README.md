@@ -25,6 +25,13 @@ The repository is a hybrid Rust + TypeScript monorepo:
 - a **registry** (`registryV2`) of adapter manifests + token metadata that drives
   decoding.
 
+## Wallet SDK
+
+External wallets integrate [`@dambi/core`](packages/core/README.md) directly. Start
+with its quick start and the [Node/browser consumer](examples/sdk-adapters/README.md).
+The SDK runs `plan → fetch → evaluate` locally; policy and chain-data adapters
+provide I/O. The browser extension is one host, with its own confirmation UI.
+
 ## OSS Maintainer Workflows
 
 Dambi's public contribution surface is the decoder and policy infrastructure,
@@ -101,7 +108,10 @@ documented until it is actually deleted.
 |------|------|
 | `browser-extension/` | Chrome MV3 / Firefox MV2 extension: service worker (eval), content scripts, popup, confirm page, and the options-page **dashboard**. See [its README](browser-extension/README.md). |
 | `browser-extension/dashboard/` | Standalone Vite + React policy-management UI, also built into the extension's options page. See [its README](browser-extension/dashboard/README.md). |
-| `browser-extension/sdk/` | The `@dambi/sdk` extension client the dashboard talks to. |
+| `packages/core/` | External wallet SDK (`@dambi/core`): public API, ports, adapters, runtime and tests. |
+| `crates/dambi-core/` | Instance-owned native decoding, snapshots and policy/scam sessions. |
+| `crates/dambi-core-wasm/` | Thin WASM bridge for `@dambi/core`. |
+| `browser-extension/sdk/` | Internal extension/dashboard client; separate from the external wallet SDK. |
 | `crates/policy-engine/` | Core runtime: the `ActionBody` → Cedar lowering, the Cedar `PolicyEngine` wrapper, and bundled schema composition. |
 | `crates/policy-engine-wasm/` | `wasm-bindgen` bridge that exposes the engine (+ typed `.d.ts`) to the extension. |
 | `crates/policy-server/` | Stateful backend. Sub-crates: `server/` (Axum HTTP), `db/`, and `sync/`. See [local deploy README](crates/policy-server/server/deploy/local/README.md). |

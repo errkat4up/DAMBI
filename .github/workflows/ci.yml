@@ -428,7 +428,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: SDK isolation lifecycle tests
-        run: node --test scripts/sdk/isolated-workspace.test.mjs
+        run: node --test scripts/sdk/isolated-workspace.test.mjs scripts/sdk/run-tests.test.mjs
 
       - name: Prepare isolated SDK sources and lockfile
         run: npm run sdk:verify:isolated -- --ci-prepare
