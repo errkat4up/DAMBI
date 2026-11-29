@@ -490,6 +490,26 @@ fn store_byte_limits_bound_the_actual_input_and_reject_zero_configuration() {
 }
 
 #[test]
+fn pinned_bundle_installation_still_limits_compact_bytes_independently_of_container_size() {
+    let limit = dambi_core::json::MAX_WASM_INPUT_JSON_LEN;
+    let mut bundle = approve_bundle();
+    bundle["_note"] = json!("");
+    let padding = limit - serde_json::to_vec(&bundle).unwrap().len();
+    for extra in [0, 1] {
+        bundle["_note"] = Value::String("x".repeat(padding + extra));
+        let artifact = artifact(vec![bundle.clone()]);
+        let mut config = config();
+        config.max_decoder_bytes = artifact.bytes.len();
+        let result = SnapshotStore::new(config, artifact.input(), day1().input(), NOW);
+        if extra == 0 {
+            assert_approve(&result.unwrap().current(NOW).unwrap(), CONTRACT, BUNDLE_ID);
+        } else {
+            expect_code(result, "LIMIT_EXCEEDED");
+        }
+    }
+}
+
+#[test]
 fn failed_multi_bundle_or_policy_initialization_cannot_leak_a_partial_registry() {
     let active = store();
     let old = active.current(NOW).unwrap();
@@ -614,4 +634,56 @@ fn external_bundle_requires_decoder_role_signature_and_requested_jcs_digest() {
             "DECODER_INTEGRITY_MISMATCH",
         );
     }
+}
+
+#[test]
+fn packaged_and_strict_installs_preserve_all_ordered_ids_and_jcs_digests() {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/core/decoder-snapshots/full/snapshot.json"),
+    )
+    .unwrap();
+    let packaged = artifact_bytes(bytes);
+    let mut other = packaged.bytes.clone();
+    // Change the first bundle's raw bytes without changing its JCS identity.
+    let bundles = other.iter().position(|&byte| byte == b'[').unwrap();
+    let first_bundle = other[bundles..]
+        .iter()
+        .position(|&byte| byte == b'{')
+        .unwrap();
+    other.insert(bundles + first_bundle + 1, b' ');
+    let strict = artifact_bytes(other);
+    let mut limits = config();
+    limits.max_decoder_bytes = strict.bytes.len();
+    expect_code(
+        SnapshotStore::new(
+            limits.clone(),
+            DecoderInput::Pinned {
+                artifact: &strict.bytes,
+                expected_digest: &packaged.digest,
+            },
+            day1().input(),
+            NOW,
+        ),
+        "DECODER_INTEGRITY_MISMATCH",
+    );
+    let fast = SnapshotStore::new(limits.clone(), packaged.input(), day1().input(), NOW).unwrap();
+    let reference =
+        SnapshotStore::new(limits.clone(), strict.input(), day1().input(), NOW).unwrap();
+    let fast = fast.current(NOW).unwrap();
+    let reference = reference.current(NOW).unwrap();
+    assert_ne!(fast.decoder().digest(), reference.decoder().digest());
+    assert_eq!(
+        fast.decoder().bundle_ids(),
+        reference.decoder().bundle_ids()
+    );
+    assert_eq!(
+        fast.decoder().bundle_digests(),
+        reference.decoder().bundle_digests()
+    );
+    limits.max_decoder_bytes = packaged.bytes.len() - 1;
+    expect_code(
+        SnapshotStore::new(limits, packaged.input(), day1().input(), NOW),
+        "LIMIT_EXCEEDED",
+    );
 }
