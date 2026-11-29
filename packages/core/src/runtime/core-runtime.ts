@@ -19,6 +19,7 @@ import { beginScamOperation, copyScamFacts, type ScamOperation } from "./scam-ru
 
 interface OwnedConfig {
   readonly nativeJson: string;
+  readonly decoderArtifact: string;
   readonly limits: CoreLimits;
   readonly now: () => number;
   readonly fetchPolicy: (options: CallOptions) => Promise<SignedPolicyBundle>;
@@ -105,7 +106,6 @@ export function ownConfig(input: CoreConfig): OwnedConfig {
     }
     const nativeConfig = {
       decoderSnapshot: {
-        artifact,
         expectedDigest: field(decoder, "expectedDigest", true, "INVALID_CONFIG"),
       },
       trust: field(source, "trust", true, "INVALID_CONFIG"),
@@ -113,7 +113,14 @@ export function ownConfig(input: CoreConfig): OwnedConfig {
       enforcement: field(source, "enforcement", true, "INVALID_CONFIG"),
       ...(scam === undefined ? {} : { scam }),
     };
-    const nativeJson = JSON.stringify(copyJson(nativeConfig, "INVALID_CONFIG", Number.MAX_SAFE_INTEGER));
+    const owned = copyJson(nativeConfig, "INVALID_CONFIG", Number.MAX_SAFE_INTEGER) as {
+      decoderSnapshot: { artifact?: string };
+    };
+    // Keep the strict native config small. The original immutable string has
+    // already passed exact UTF-8/Unicode checks and travels as its own argument,
+    // never through JSON escaping or a second config scan.
+    owned.decoderSnapshot.artifact = "";
+    const nativeJson = JSON.stringify(owned);
     const ports = record(field(source, "ports", true, "INVALID_CONFIG"), "INVALID_CONFIG");
     const policyPort = field(ports, "policy", true, "INVALID_CONFIG");
     const fetch = method(policyPort, "fetch");
@@ -123,6 +130,7 @@ export function ownConfig(input: CoreConfig): OwnedConfig {
     const getNow = clock === undefined ? Date.now : method(clock, "now");
     return {
       nativeJson,
+      decoderArtifact: artifact,
       limits: Object.freeze(limits),
       scam,
       hooks: captureHooks(field(source, "hooks", false, "INVALID_CONFIG")),
@@ -663,7 +671,9 @@ export async function initializeOwnedCore(
   checkAbort(signal);
   let native: NativeCore | undefined;
   try {
-    native = new ready.module.WasmCore(config.nativeJson, ready.policy, config.now());
+    native = ready.module.WasmCore.with_decoder_snapshot(
+      config.nativeJson, ready.policy, config.decoderArtifact, config.now(),
+    );
     checkAbort(signal);
     const core = new CoreRuntime(native, config);
     if (config.scam && config.fetchScamBundle) {

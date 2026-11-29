@@ -107,11 +107,44 @@ struct Call {
 
 impl CoreSession {
     pub fn new(config_json: &str, policy_json: &str, now_ms: u64) -> Result<Self, SessionError> {
+        Self::initialize(config_json, policy_json, None, now_ms)
+    }
+
+    /// Additive SDK entry point: config retains all strict fields, but its
+    /// decoder artifact must be an empty placeholder. The separate exact bytes
+    /// are authoritative only when this initializer is explicitly selected.
+    pub fn with_decoder_snapshot(
+        config_json: &str,
+        policy_json: &str,
+        artifact: &str,
+        now_ms: u64,
+    ) -> Result<Self, SessionError> {
+        Self::initialize(config_json, policy_json, Some(artifact), now_ms)
+    }
+
+    fn initialize(
+        config_json: &str,
+        policy_json: &str,
+        detached_artifact: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Self, SessionError> {
         clock(now_ms)?;
         let config = Config::parse(config_json)?;
+        let artifact = match detached_artifact {
+            Some(artifact) => {
+                if !config.decoder_snapshot.artifact.is_empty() {
+                    return Err(SessionError::new(
+                        "INVALID_CONFIG",
+                        "detached decoder requires an empty inline artifact placeholder",
+                    ));
+                }
+                artifact
+            }
+            None => config.decoder_snapshot.artifact.as_str(),
+        };
         let policy = Policy::parse(policy_json, config.limits.max_policy_bytes)?;
         let decoder = DecoderInput::Pinned {
-            artifact: config.decoder_snapshot.artifact.as_bytes(),
+            artifact: artifact.as_bytes(),
             expected_digest: &config.decoder_snapshot.expected_digest,
         };
         let store = match (&config.trust.registry, policy.observation()?) {

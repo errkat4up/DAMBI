@@ -108,13 +108,9 @@ impl DecoderRegistry {
                     selector: lookup_selector.clone(),
                 })
             });
-            bundle_id.and_then(|bundle_id| {
-                state
-                    .bundles
-                    .get(bundle_id)
-                    .cloned()
-                    .map(|b| (bundle_id.clone(), b))
-            })
+            state
+                .bundle_by_id(bundle_id)
+                .map_err(|e| EngineErrorDto::new("invalid_bundle_json", e))?
         }
         .ok_or_else(|| {
             EngineErrorDto::new(

@@ -58,6 +58,14 @@ export interface ScamRpcOptions {
   readonly verification?: ScamVerificationOptions;
   /** Optional source-local completed raw-log storage. No Fact or state-value cache. */
   readonly historyCache?: ScamHistoryStoreOptions;
+  /** Trusted runtime capability, like fetch. Only return this same scoped
+   * source's earlier checkpoint. take removes it before any RPC can invalidate it. */
+  readonly historySession?: {
+    take(restore: boolean): Promise<string | undefined>;
+    save(checkpoint: string): Promise<void>;
+    /** Revoke pending writes synchronously and queue deletion of this source's checkpoint. */
+    discard(): void;
+  };
   readonly fetch?: typeof globalThis.fetch;
   readonly clock?: Clock;
 }
@@ -287,7 +295,10 @@ function ownOptions(supplied: ScamRpcOptions) {
     if (typeof fetcher !== "function") throw new Error();
     const historyCache = supplied.historyCache === undefined ? undefined : { ...supplied.historyCache };
     const historyStore = historyCache === undefined ? undefined : createScamHistoryStore(historyCache);
-    return { chainId, url: url.href, headers, fetcher, now, limits, verification, historyStore,
+    const port = supplied.historySession;
+    if (port !== undefined && (!historyStore || typeof port?.take !== "function" || typeof port.save !== "function" || typeof port.discard !== "function")) throw new Error();
+    const historySession = port ? { take: port.take.bind(port), save: port.save.bind(port), discard: port.discard.bind(port) } : undefined;
+    return { chainId, url: url.href, headers, fetcher, now, limits, verification, historyStore, historySession,
       cacheMaxBlockSpan: historyCache?.maxBlockSpan,
       factories: new Set(factories.map((v) => v.toLowerCase())),
       quotes: new Set(quoteTokens.map((v) => v.toLowerCase())) };
@@ -323,6 +334,64 @@ export function createScamRpcSource(options: ScamRpcOptions) {
   let sequence = 0n;
   let batchOrder = 0;
   let newestHead: { order: number; number: bigint; hash: string } | undefined;
+  // A checkpoint is consumed before admitting any new work. Concurrent groups
+  // all wait for the same removal; only the last successful retiring group may
+  // emit a replacement. No active verifier can leave a known-invalid copy.
+  let activeBatches = 0, firstBatch = true, disabled = false;
+  let taking: Promise<void> | undefined, currentTake: object | undefined;
+  let canSave = false;
+  let saving = Promise.resolve();
+  const checkpointBytes = Math.min(1_000_000, options.historyCache?.maxBytes ?? 0);
+  const sessionBegin = () => {
+    activeBatches++;
+    if (disabled) return Promise.resolve();
+    if (taking) return taking;
+    const token = {}, restore = firstBatch;
+    currentTake = token;
+    firstBatch = false;
+    const port = config.historySession!;
+    const work = saving.then(async () => {
+      if (disabled) return;
+      const raw = await port.take(restore);
+      if (currentTake !== token || disabled) return;
+      canSave = true;
+      if (!restore || typeof raw !== "string" || raw.length > checkpointBytes
+          || new TextEncoder().encode(raw).byteLength > checkpointBytes) return;
+      const value = JSON.parse(raw);
+      if (value?.v !== 1 || !hash(value.head?.hash)) return;
+      const number = height(value.head.number);
+      if (config.historyStore!.restore(value.entries, config.now(), config.limits.maxLogs)) {
+        newestHead = { order: 0, number, hash: value.head.hash };
+      }
+    }).catch(() => { if (currentTake === token) canSave = false; });
+    // Storage is optional. Do not spend an entire signing budget waiting on
+    // a slow read or a previous write. Late replies cannot reseed the source.
+    let timer: ReturnType<typeof setTimeout>;
+    const grace = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        if (currentTake === token) {
+          disabled = true;
+          canSave = false;
+          try { port.discard(); } catch { /* This source will never use it again. */ }
+        }
+        resolve();
+      }, 25);
+    });
+    taking = Promise.race([work, grace]).finally(() => clearTimeout(timer));
+    return taking;
+  };
+  const sessionEnd = (verified: boolean) => {
+    if (--activeBatches) return;
+    taking = undefined;
+    currentTake = undefined;
+    if (disabled || !verified || !canSave || !newestHead) return;
+    try {
+      const entries = config.historyStore!.snapshot(config.now(), checkpointBytes);
+      if (!entries) return;
+      const raw = JSON.stringify({ v: 1, head: { number: newestHead.number.toString(), hash: newestHead.hash }, entries });
+      if (raw.length <= checkpointBytes) saving = config.historySession!.save(raw).catch(() => {});
+    } catch { /* Storage is a best-effort optimization after final verification. */ }
+  };
   // One endpoint per source. Keep actual dispatch spacing/cooldown across
   // groups and fetches, but do not reserve future slots for waiting callers.
   // Monotonic scheduling is separate from the plan's wall-clock deadline.
@@ -557,8 +626,10 @@ export function createScamRpcSource(options: ScamRpcOptions) {
         }
         validateTimes([...verifiedTimes]);
       };
+      let verifiedSession = false;
       try {
         stage = "reference";
+        if (config.historySession) { await abortable(sessionBegin()); check(); }
         if (await rpc("reference", "eth_chainId", [], decodeQuantity) !== BigInt(config.chainId)) return fail("chain_mismatch");
         const head = await rpc("reference", "eth_getBlockByNumber", ["latest", false], decodeBlock);
         if (config.historyStore && (!newestHead || order > newestHead.order)) {
@@ -805,6 +876,7 @@ export function createScamRpcSource(options: ScamRpcOptions) {
         if (verifiedAt < observedAt || verifiedAt >= request.deadlineMs) return fail("timeout");
         check();
         if (config.historyStore && !config.historyStore.commit(stagedCache, cacheGeneration!)) return stop("reorg");
+        verifiedSession = true;
         return { value, reference, observedAt, verification: config.verification, verifiedAt,
           metrics: Object.freeze({ ...metrics, durationMs: verifiedAt - observedAt }) };
       } catch (error) {
@@ -816,6 +888,7 @@ export function createScamRpcSource(options: ScamRpcOptions) {
         }
         throw diagnosticError(error, stage);
       } finally {
+        if (config.historySession) sessionEnd(verifiedSession);
         closed = true;
         clearTimeout(timer);
         request.signal?.removeEventListener("abort", abort);

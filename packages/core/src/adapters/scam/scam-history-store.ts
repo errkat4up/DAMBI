@@ -1,5 +1,5 @@
 import { AdapterError } from "../shared/errors.js";
-import type { RpcBlock, RpcLog } from "./scam-rpc-codec.js";
+import { address, hash, type RpcBlock, type RpcLog } from "./scam-rpc-codec.js";
 
 export interface ScamHistoryStoreOptions {
   readonly maxEntries: number;
@@ -159,6 +159,36 @@ export function createScamHistoryStore(input: ScamHistoryStoreOptions) {
         })), missing: Object.freeze(missing) });
     },
 
+    // Used only through the runtime's trusted completed-scan session port.
+    // Keep original ages and LRU order; discard an entire malformed checkpoint.
+    snapshot(now: number, maxSize: number): readonly ScamHistoryEntry[] | undefined {
+      prune(now);
+      return entries.size && bytes <= maxSize ? [...entries.values()].map(({ entry }) => entry) : undefined;
+    },
+    restore(values: unknown, now: number, maxLogs: number): boolean {
+      if (!Array.isArray(values) || !values.length || values.length > maxEntries) return false;
+      try {
+        const candidates: PreparedHistoryEntry[] = [];
+        let totalBytes = 0;
+        for (const entry of values as ScamHistoryEntry[]) {
+          if (!entry || !integer(entry.storedAt) || now < entry.storedAt || now - entry.storedAt >= ttlMs
+              || ![entry.start, entry.end].every((block) => block && hash(block.hash) && hash(block.parentHash)
+                && integer(block.timestampMs)) || !Array.isArray(entry.logs) || entry.logs.length > maxLogs) return false;
+          const key: unknown = JSON.parse(entry.key);
+          if (!Array.isArray(key) || key.length !== 11 || key[3] !== "scam-rpc-logs/1" || !address(key[9])
+              || !Array.isArray(key[10]) || !key[10].length || !key[10].every(hash)) return false;
+          const topics = new Set(key[10]);
+          if (!entry.logs.every((log) => log && log.address === key[9] && hash(log.blockHash) && hash(log.transactionHash)
+              && integer(log.transactionIndex) && integer(log.logIndex) && (log.timestampMs === undefined || integer(log.timestampMs))
+              && Array.isArray(log.topics) && log.topics.length <= 4 && topics.has(log.topics[0]) && log.topics.every(hash)
+              && typeof log.data === "string" && /^0x(?:[0-9a-f]{2})*(?![\s\S])/i.test(log.data))) return false;
+          const candidate = stage(entry);
+          if (!candidate || (totalBytes += candidate.bytes) > maxBytes) return false;
+          candidates.push(candidate);
+        }
+        return commit(candidates, generation);
+      } catch { return false; }
+    },
     stage,
     commit,
     put(value: ScamHistoryEntry, expectedGeneration: number): boolean {
