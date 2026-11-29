@@ -458,7 +458,7 @@ jobs:
           path: ${{ runner.temp }}/dambi-sdk-isolated/artifacts/*.tgz
           if-no-files-found: error
 
-  # Exercise the same package in standalone Node and Chromium consumers.
+  # Exercise the same package in standalone Node, Chromium and local registry wallet consumers.
   # No second Rust/WASM build or external policy/RPC service is needed.
   core-consumers:
     name: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name && github.event.label.name != 'ci:full' && 'ignored-label-core-consumers' || 'core-consumers' }}
@@ -483,7 +483,7 @@ jobs:
       - name: Install Chromium
         run: node scripts/sdk/consumer-tools/node_modules/playwright/cli.js install --with-deps chromium
 
-      - name: Tarball consumers (Node + types + Chromium)
+      - name: Select the isolated Core tarball
         run: |
           shopt -s nullglob
           packages=("$RUNNER_TEMP/core-consumer-package/"*.tgz)
@@ -491,4 +491,33 @@ jobs:
             echo "::error::Expected exactly one isolated Core package"
             exit 1
           fi
-          npm run core:test:consumers -- --tarball "${packages[0]}"
+          tarball=${packages[0]}
+          echo "DAMBI_TEST_CORE_TARBALL=$tarball" >> "$GITHUB_ENV"
+          echo "DAMBI_TEST_CORE_TARBALL_SHA256=$(sha256sum < "$tarball" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Tarball consumers (Node + types + Chromium)
+        run: npm run core:test:consumers -- --tarball "$DAMBI_TEST_CORE_TARBALL"
+
+      - name: Install Foundry for the local policy registry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: v1.5.1
+
+      - name: Install registry publisher dependencies
+        run: npm ci --prefix registryV2 --ignore-scripts --no-audit --no-fund
+
+      - name: Test the registry and wallet against Anvil
+        env:
+          DAMBI_TEST_RPC_URL: http://127.0.0.1:8545
+        run: |
+          forge test --root contracts/policy-registry
+          anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --accounts 0 --silent &
+          anvil_pid=$!
+          trap 'kill "$anvil_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if ! kill -0 "$anvil_pid"; then cat "$anvil_log"; exit 1; fi
+            if cast chain-id --rpc-url "$DAMBI_TEST_RPC_URL" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          test "$(cast chain-id --rpc-url "$DAMBI_TEST_RPC_URL")" = 31337
+          npm run core:test:anvil
