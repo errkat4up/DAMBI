@@ -146,7 +146,12 @@ fn executable_content(source: &PgRow) -> Result<String, Error> {
         if total_cedar_bytes >= 32_768 {
             return Err(Error::Invalid("policies exceed the registry payload limit"));
         }
-        let manifest = manifest.ok_or(Error::Invalid("policy has no SDK manifest"))?;
+        let mut manifest = manifest.ok_or(Error::Invalid("policy has no SDK manifest"))?;
+        // Only the executable manifest is approved. Preserve the order of the
+        // remaining fields because the review digest covers these exact bytes.
+        if let Some(fields) = manifest.as_object_mut() {
+            fields.retain(|key, _| key != "_template");
+        }
         let id = manifest["id"]
             .as_str()
             .filter(|s| !s.is_empty())

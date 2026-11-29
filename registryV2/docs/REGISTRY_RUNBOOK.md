@@ -150,6 +150,8 @@ proxy-deploy → `run.admin` + `cloudbuild.builds.editor` + `artifactregistry.wr
 
 For an initial inventory, run the [read-only Hub export](../../scripts/hub-published-candidates.sql) against the selected Hub database. Each published Hub listing has its own `staging/hub-<listing UUID>` scope. To authorize a policy or ordered set, a market administrator opens **Profile → On-chain publication approval**, enters the Hub listing slug, reviews its current version, contents and registry, and approves the displayed digest. Official publisher accounts follow the same flow. A new Hub version or changed executable contents require a new approval.
 
+The approval preview includes the Cedar text and executable manifest for each policy. The Hub omits the top-level editor metadata field `_template` from that manifest and preserves the authored Hub version. Review addresses and limits in the actual Cedar text before approving its digest.
+
 Run the publisher from a trusted operator host using this checkout's built `packages/core/dist`, registryV2 dependencies and the pinned Foundry tools. Apply the policy-server database migrations before starting the API. Configure the following through the host's secret store:
 
 - The Hub uses its existing `MARKET_ADMIN_EMAILS`. The operator supplies `HUB_BASE_URL` and a valid administrator access token in `HUB_ADMIN_TOKEN`. The Hub and the operator also share `DAMBI_HUB_OPERATOR_TOKEN` (at least 32 visible ASCII characters) for dispatch and receipt recording. Keep the operator token out of dashboard builds.
