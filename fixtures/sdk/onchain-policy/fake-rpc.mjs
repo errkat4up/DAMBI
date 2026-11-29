@@ -14,7 +14,8 @@ const tail = (bytes) => word(bytes.length) + bytes.toString("hex").padEnd(Math.c
 // Independent request oracle: F4 3fab6d8b, solc 0.8.28 methodIdentifiers.
 // Do not derive these selectors with the adapter's Keccak implementation.
 // Compare the entire canonical ABI encoding, including offsets and padding.
-export const SCOPE_CALLDATA = `0xc8121043${word(64)}${word(128)}${word(7)}${Buffer.from("staging").toString("hex").padEnd(64, "0")}${word(7)}${Buffer.from("default").toString("hex").padEnd(64, "0")}`;
+const scopeCalldata = (profile) => `0xc8121043${word(64)}${word(128)}${tail(Buffer.from("staging"))}${tail(Buffer.from(profile))}`;
+export const SCOPE_CALLDATA = scopeCalldata("default");
 export const READ_CALLDATA = `0x3d301c91${SCOPE.slice(2)}${word(0)}`;
 
 // Independent encoder, not the adapter decoder. Synthetic RPC only: CODE is
@@ -39,7 +40,8 @@ export function options(rpc, extra = {}) {
   };
 }
 
-export async function fakeRpc(t) {
+export async function fakeRpc(t, profile = "default") {
+  const expectedScopeCall = scopeCalldata(profile);
   const state = {
     now: NOW, chainId: "0x164ce", code: CODE,
     block: { number: "0x64", hash: HASH, timestamp: `0x${(NOW / 1000).toString(16)}` },
@@ -85,7 +87,7 @@ export async function fakeRpc(t) {
           assert.equal(body.params.length, 2);
           assert.deepEqual(Object.keys(call).sort(), ["data", "to"]);
           if (call.data === READ_CALLDATA) result = state.tuple;
-          else if (call.data === SCOPE_CALLDATA) result = SCOPE;
+          else if (call.data === expectedScopeCall) result = SCOPE;
           else {
             // An intentional bad-calldata control is an RPC rejection, not a
             // fixture crash. Unexpected fixture assertions still fail teardown.
