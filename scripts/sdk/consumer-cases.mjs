@@ -1,9 +1,10 @@
 // Copied beside the public example into the isolated consumer before execution.
 // This module runs unchanged under Node and Chromium; no workspace imports.
-import { createAdapterCore } from "./client.mjs";
+import { createAdapterCore, mediateWalletTransaction } from "./client.mjs";
 import { createCore } from "@dambi/core";
-import { createPolicyApiSource, createKkoriClient } from "@dambi/core/adapters";
+import { createEvmFactProvider, createKkoriClient, createPolicyApiSource, createScamFactProvider } from "@dambi/core/adapters";
 import { decoderSnapshot } from "@dambi/core/decoders";
+import { scamProviderRpcFixture } from "./scam-provider-fixture.mjs";
 
 const OWNER = "0x000000000000000000000000000000000000aaaa";
 const TOKEN = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
@@ -24,6 +25,49 @@ const failClosed = (verdict, code) => {
   check(verdict.diagnostics.some((item) => item.code === code), `Missing failure diagnostic ${code}`);
 };
 
+const approvedCoverage = ["confirm", true, "forwarded", 1, 1];
+const coverageChoices = [
+  ["stop", false, "blocked", 0, 0],
+  ["confirm", false, "cancelled", 1, 0],
+  approvedCoverage,
+];
+
+async function verifyCoverageChoice(core, request, gap, cases = coverageChoices) {
+  const context = { request, chainId: request.chainId, account: request.from };
+  const expectedDecision = gap === "partial_decode" ? "warn" : "allow";
+  for (const [choice, approval, expectedStatus, expectedPrompts, expectedCalls] of cases) {
+    let choices = 0;
+    let prompts = 0;
+    let calls = 0;
+    const result = await mediateWalletTransaction({
+      core, readCurrent: () => context, signal: AbortSignal.timeout(10_000),
+      onCoverageGap({ summary, verdict }) {
+        equal([verdict.source, verdict.decision], ["evaluated", expectedDecision], "original policy verdict");
+        if (gap === "bundle_unavailable" || gap === "data_missing") {
+          equal(verdict.scam?.status, "insufficient", gap);
+          check(verdict.scam.reasons.includes(gap), "show the actual cause of incomplete scam coverage");
+          equal(verdict.scam.pinned?.bundleSequence, gap === "data_missing" ? "1" : undefined,
+            "distinguish a checked bundle with missing data from an unavailable bundle");
+        } else if (gap === "partial_decode") equal(summary.partial, true, gap);
+        else equal(summary.policyUnmatched, true, gap);
+        choices++;
+        return choice;
+      },
+      async confirm() {
+        equal(calls, 0, "wallet must wait for confirmation");
+        prompts++;
+        return approval;
+      },
+      async forward(checked) {
+        equal(checked, request, "wallet receives the checked request");
+        calls++;
+      },
+    });
+    check(choices > 0, "wallet must consult its coverage policy");
+    equal([result.status, prompts, calls], [expectedStatus, expectedPrompts, expectedCalls], gap);
+  }
+}
+
 export async function runConsumerCases({ settings, giwa, control, browser = false, passed }) {
   await control("reset", { policy: "day1" });
   let core = await createAdapterCore(settings);
@@ -43,13 +87,24 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
   } finally { core.dispose(); }
 
   const policy = createPolicyApiSource(settings.policy);
+  const raw = scamProviderRpcFixture({ ...giwa.subject, now: Math.floor(Date.now() / 1000) * 1000 });
+  const facts = createScamFactProvider({
+    policy: createEvmFactProvider(settings.fact),
+    rpc: { ...raw.rpc, verification: { history: "rpc_anchor", stateBinding: "number_recheck" } },
+    factorySupport: raw.factorySupport, history: raw.history, profile: raw.profile,
+    limits: { timeoutMs: 2500, maxCalls: 4, maxTargets: 1, maxRequestBytes: 100_000, maxResultBytes: 1_000_000 },
+  });
   let giwaFactFetches = 0;
+  let activeScamBundle = giwa.bundle;
   core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
     enforcement: settings.enforcement, scam: giwa.config, ports: {
-      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => giwa.bundle },
-      fact: { async fetch() {
+      policy: { fetch: (options) => policy.fetch(options), async fetchScam() {
+        if (!activeScamBundle) throw new Error("Scam bundle source unavailable");
+        return activeScamBundle;
+      } },
+      fact: { async fetch(calls, context) {
         giwaFactFetches++;
-        throw new Error("GIWA planning and unsupported inputs must not fetch Facts");
+        return facts.fetch(calls, context);
       } },
     } });
   try {
@@ -101,6 +156,7 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
         equal(automatic.decision, "warn", `${entry.id}: automatic Unknown warning`);
         check(automatic.reasons.some((reason) => reason.policyId === "unknown-blind-sign-warning"),
           `${entry.id}: check must preserve the Unknown warning`);
+        if (entry.id === "other-output-token") await verifyCoverageChoice(core, request, "partial_decode");
       } else {
         equal(entry.expected, "malformed", `${entry.id}: fixture expectation`);
         let malformedError;
@@ -118,7 +174,99 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
       equal(giwaFactFetches, 0, `${entry.id}: neither policy nor scam provider may be called`);
     }
     await passed("packaged GIWA decoder plans the recorded pool only; all path defaults and truncated ABI remain explicit and produce no scam calls");
+
+    // Decode recorded calldata and collect synthetic Sync logs through the packaged provider.
+    const verdict = await core.check(giwa.request);
+    check(raw.calls.some((rpc) => rpc.method === "eth_getLogs" && rpc.params[0].address === giwa.subject.pool),
+      "the installed provider must read the decoded pool logs");
+    equal(verdict.source, "evaluated", "GIWA raw swap evaluated");
+    equal(verdict.scam?.status, "warn", "GIWA reserve changes trigger a scam warning");
+    equal(verdict.decision, "warn", "the installed Core returns the scam warning to the wallet");
+    equal(verdict.scam.targets.length, 1, "GIWA target count");
+    const [target] = verdict.scam.targets;
+    for (const [field, value] of Object.entries(giwa.subject)) {
+      equal(target.subject[field], value, `evaluated GIWA subject.${field}`);
+    }
+    equal(target.analysisMode, "real", "GIWA analysis mode");
+    const { id, version, contractVersion } = target.binding.algorithm;
+    equal([id, version, contractVersion], ["dambi.scam.window-rules", "0.2.0", 2], "GIWA algorithm identity");
+    equal(target.rules.map(({ ruleId, state, evidence }) => [ruleId, state, evidence?.observed, evidence?.coverageBps]),
+      [["r1", "fired", 2, 10_000]], "two reserve changes must fire the signed rule");
+    await passed("recorded GIWA raw swap + synthetic RPC executes the packaged real algorithm and fires r1");
+    const context = { request: giwa.request, account: giwa.request.from, chainId: giwa.request.chainId };
+    for (const change of ["empty block", "signed bundle", "source outage", "new Sync"]) {
+      let prompts = 0;
+      const forwarded = [];
+      const shownSequence = change === "empty block" || change === "signed bundle" ? "1" : "2";
+      const flow = await mediateWalletTransaction({
+        core, readCurrent: () => context, signal: AbortSignal.timeout(10_000),
+        async confirm({ result }) {
+          prompts++;
+          equal(forwarded.length, 0, "pending scam warning must withhold the wallet call");
+          equal(result.scam.pinned.bundleSequence, shownSequence, "show current signed bundle before approval");
+          const shown = result.scam.targets[0];
+          equal(shown.rules.map(({ ruleId, state }) => [ruleId, state]),
+            [["r1", "fired"]], "present the fired GIWA rule");
+          const initialBlock = BigInt(target.binding.reference.block.number);
+          equal(shown.binding.reference.block.number, String(initialBlock + (change === "empty block" ? 0n : 1n)),
+            "after an empty block the interaction sees the next confirmed reference");
+          equal(shown.rules[0].evidence.events, target.rules[0].evidence.events, "same two risk events at either height");
+          if (change === "signed bundle") {
+            activeScamBundle = giwa.replacement;
+          } else if (change === "source outage") {
+            activeScamBundle = undefined;
+          } else if (change === "new Sync") {
+            raw.advanceBlock(1_300);
+            // The bundle requires two later blocks before the Sync can be observed.
+            raw.advanceBlock();
+            raw.advanceBlock();
+          } else {
+            raw.advanceBlock();
+          }
+          return true;
+        },
+        async forward(request) { forwarded.push(request); },
+      });
+      equal(prompts, 1, "show exactly one warning per interaction");
+      if (change === "signed bundle") {
+        equal([flow.status, forwarded.length], ["review_again", 0], "new signed scam bundle needs a new approval");
+        equal(flow.verdict.scam.pinned.bundleSequence, "2", "recheck used replacement signed bundle");
+      } else if (change === "source outage") {
+        equal([flow.status, forwarded.length], ["unavailable", 0], "refresh failure must withhold the wallet call");
+        activeScamBundle = giwa.replacement;
+      } else if (change === "new Sync") {
+        equal([flow.status, forwarded.length], ["review_again", 0], "a new risk event needs a new approval");
+        equal(flow.verdict.scam.pinned.bundleSequence, shownSequence, "risk changed within the same signed bundle");
+        const [rule] = flow.verdict.scam.targets[0].rules;
+        equal([rule.ruleId, rule.state, rule.evidence.observed], ["r1", "fired", 3], "same fired rule now counts three events");
+        equal(rule.evidence.events.slice(0, 2), target.rules[0].evidence.events, "old risk events remain in the new window");
+        equal(rule.evidence.events.length, 3, "the recheck includes the new Sync event");
+      } else {
+        equal([flow.status, forwarded.length], ["forwarded", 1], "approved unchanged r1 warning forwards exactly once");
+        equal(forwarded[0], giwa.request, "downstream receives the checked GIWA transaction");
+      }
+    }
+    await passed("unchanged GIWA warning forwards once; a replacement signed bundle or new risk event requires fresh review");
   } finally { core.dispose(); }
+
+  core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
+    enforcement: settings.enforcement, scam: giwa.config, ports: {
+      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => { throw new Error("Bundle unavailable"); } },
+      fact: facts,
+    } });
+  try { await verifyCoverageChoice(core, giwa.request, "bundle_unavailable"); }
+  finally { core.dispose(); }
+
+  core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
+    enforcement: settings.enforcement, scam: giwa.config, ports: {
+      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => giwa.bundle },
+      fact: { async fetch(calls, context) {
+        if (calls.some(call => call.method === "scam.pool_history")) throw new Error("Pool history unavailable");
+        return facts.fetch(calls, context);
+      } },
+    } });
+  try { await verifyCoverageChoice(core, giwa.request, "data_missing", [approvedCoverage]); }
+  finally { core.dispose(); }
 
   await control("reset", { policy: "day1" });
   check(typeof createKkoriClient === "function", "installed public Kkori factory export");
@@ -163,6 +311,8 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
   await control("reset", { policy: "optional" });
   core = await createAdapterCore(settings);
   try {
+    await verifyCoverageChoice(core, approve, "policy_unmatched");
+    await passed("wallet confirmation and stop choices govern partial decoding, incomplete scam analysis and unmatched policies");
     const began = Date.now();
     const verdict = await core.check(transfer);
     equal(verdict.decision, "warn", "full balance transfer decision");

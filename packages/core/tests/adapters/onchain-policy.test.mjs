@@ -71,6 +71,9 @@ test("configuration is explicit and copied before any request", async (t) => {
   const rpc = await fakeRpc(t);
   for (const invalid of [
     { finality: "latest" }, { finality: undefined }, { chainId: "91342" },
+    { profile: "extended" }, { profile: "hub-default" },
+    { profile: "hub-F1600000-f00d-4fee-b001-000000000001" },
+    { profile: "hub-f1600000-f00d-4fee-b001-000000000001\n" },
     { chainId: "eip155:0" }, { chainId: "eip155:-1" },
     { chainId: "eip155:9007199254740992" }, { chainId: 91342 },
     { expectedRuntimeCode: "0x" }, { registryAddress: "0x1234" },

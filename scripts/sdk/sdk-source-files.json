@@ -24,6 +24,8 @@
     { "from": "scripts/sdk/scam-data-probe-session.mjs" },
     { "from": "scripts/sdk/scam-sw-diagnostic.mjs" },
     { "from": "scripts/kkori" },
+    { "from": "scripts/sdk/scam-host-timing.mjs" },
+    { "from": "scripts/sdk/scam-host-timing-probe.mjs" },
     { "from": "policy-bundles/day1-safety" },
     { "from": "fixtures/sdk/resolved-decoders" },
     { "from": "fixtures/sdk/onchain-policy" },

@@ -4,10 +4,17 @@ import { decoderSnapshot } from "@dambi/core/decoders";
 import {
   createPolicyApiSource, createScamBundleApiSource, createEvmFactProvider, createScamFactProvider,
   type PolicyApiSourceOptions, type ScamBundleApiSourceOptions, type EvmFactProviderOptions,
-  type ScamFactProviderOptions, type ScamFactProvider,
+  type ScamFactProviderOptions, type ScamFactProvider, type ScamProviderMetrics,
 } from "@dambi/core/adapters";
 import { RequestType, type Message } from "@lib/types";
 import type { ScamDisplay } from "@lib/scam-display";
+import { clearScamHistorySession, createScamHistorySession } from "./scam-history-session";
+
+// Only the development worker's own DevTools session can opt in to these
+// transient observations. A page or a stored host configuration cannot enable them.
+declare const DAMBI_STRIP_CONSOLE: boolean | undefined;
+const DEVELOPMENT_BUILD = typeof DAMBI_STRIP_CONSOLE !== "undefined" && !DAMBI_STRIP_CONSOLE;
+const qaTimingEnabled = () => Object.getOwnPropertyDescriptor(globalThis, "__dambiObserveScamTiming")?.value === true;
 
 export const SCAM_HOST_CONFIG_KEY = "scam-filter:host-config";
 /**
@@ -29,7 +36,7 @@ type JsonPolicySource = Omit<PolicyApiSourceOptions, "fetch">;
 type JsonScamSource = Omit<ScamBundleApiSourceOptions, "fetch">;
 type JsonPolicyFacts = Omit<EvmFactProviderOptions, "fetch" | "clock">;
 type JsonScamFacts = Omit<ScamFactProviderOptions, "policy" | "onMetrics" | "rpc"> & {
-  readonly rpc: Omit<ScamFactProviderOptions["rpc"], "fetch" | "clock">;
+  readonly rpc: Omit<ScamFactProviderOptions["rpc"], "fetch" | "clock" | "historySession">;
 };
 
 /** Explicit local/demo deployment input. No embedded keys, endpoints or fixtures. */
@@ -98,7 +105,7 @@ function configuration(raw: unknown): ScamHostConfig | undefined {
     for (const options of [value.policy.source, value.scam.source, value.facts.policy, value.facts.scam.rpc]) {
       if ("fetch" in options || "clock" in options) throw new Error();
     }
-    if ("policy" in value.facts.scam || "onMetrics" in value.facts.scam) throw new Error();
+    if ("historySession" in value.facts.scam.rpc || "policy" in value.facts.scam || "onMetrics" in value.facts.scam) throw new Error();
     return value as unknown as ScamHostConfig;
   } catch { throw new HostFailure("invalid_configuration"); }
 }
@@ -138,11 +145,31 @@ function requestForMessage(message: Message): CheckRequest {
 async function openHost(config: ScamHostConfig, signal: AbortSignal): Promise<HostRuntime> {
   const policy = createPolicyApiSource(config.policy.source);
   const scam = createScamBundleApiSource(config.scam.source);
-  const provider = createScamFactProvider({ ...config.facts.scam, policy: createEvmFactProvider(config.facts.policy) });
+  const rpc = config.facts.scam.rpc;
+  const provider = createScamFactProvider({
+    ...config.facts.scam,
+    rpc: {
+      ...rpc,
+      ...(rpc.historyCache
+        ? { historySession: createScamHistorySession(config, signal) }
+        : {}),
+    },
+    policy: createEvmFactProvider(config.facts.policy),
+    ...(DEVELOPMENT_BUILD
+      ? {
+          onMetrics(metric: ScamProviderMetrics) {
+            if (qaTimingEnabled()) console.debug("[Dambi] QA scam provider", metric);
+          },
+        }
+      : {}),
+  });
   const core = await createCore({ decoderSnapshot, enforcement: "advisory",
     trust: config.policy.trust, limits: config.policy.limits, scam: config.scam.config,
     ports: { policy: { fetch: (options) => policy.fetch(options), fetchScam: (options) => scam.fetchScam(options) }, fact: provider },
   }, { signal });
+  if (DEVELOPMENT_BUILD && qaTimingEnabled()) {
+    console.debug("[Dambi] QA scam core ready", performance.timeOrigin, performance.now());
+  }
   return { core, provider };
 }
 
@@ -349,6 +376,12 @@ export function createScamHost(dependencies: HostDependencies) {
       // even when its promise microtask runs before the queued timer callback.
       if (obsolete()) return;
       finish(result.scam ? { version: 1, kind: "report", report: result.scam, holding: "unknown" } : unavailable("report_missing"));
+      if (DEVELOPMENT_BUILD && qaTimingEnabled()) {
+        // Pass the actual accepted result by reference. No serialization on the
+        // request path and no debugger pause during worker startup.
+        console.debug("[Dambi] QA scam result", owned.requestId, performance.timeOrigin, performance.now(),
+          result.source, result.decision, result.scam);
+      }
     })().catch((error: unknown) => {
       if (!obsolete()) finish(unavailable(error instanceof HostFailure ? error.reason : "host_error"));
     });
@@ -399,6 +432,7 @@ function listenForConfiguration(): void {
   Browser.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !(SCAM_HOST_CONFIG_KEY in changes || SCAM_USER_SETTINGS_KEY in changes)) return;
     host.invalidate();
+    clearScamHistorySession();
     host.warm();
   });
 }

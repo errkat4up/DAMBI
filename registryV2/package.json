@@ -16,6 +16,8 @@
     "gen-signing-key": "tsx scripts/gen-signing-key.ts",
     "typecheck": "tsc --noEmit",
     "serve": "python3 -m http.server 8000",
+    "test:hub-publisher": "tsx --test scripts/__tests__/publish-hub-policy.test.ts",
+    "publish:hub-policy": "tsx scripts/publish-hub-policy.ts",
     "publish:policy-bundle": "tsx scripts/publish-policy-bundle.ts",
     "publish:scam-bundle": "tsx scripts/publish-scam-bundle.ts",
     "test:scam-publisher": "tsx --test scripts/__tests__/publish-scam-bundle.test.ts",

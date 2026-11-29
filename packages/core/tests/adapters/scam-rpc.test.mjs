@@ -988,3 +988,116 @@ test("scam RPC prevents stale-generation batches from publishing or deleting rep
   assert.equal(f.calls.slice(beforeReuse).filter(({ rpc }) => rpc.method === "eth_getLogs").length, 0,
     "Rejecting an older generation must leave the newly verified cache intact");
 });
+
+test("a fresh RPC source consumes only a complete verified checkpoint, preserving anchors, head rollback and original age", async () => {
+  let now = NOW, head = 25, stored;
+  const port = {
+    discard() { stored = undefined; },
+    async take(restore) { const prior = stored; stored = undefined; return restore ? prior : undefined; },
+    async save(checkpoint) { stored = checkpoint; },
+  };
+  const { calls, options } = fixture({ clock: { now: () => now }, historyCache: historyCacheOptions(),
+    verification: { history: "rpc_anchor" }, handle: (rpc) => {
+      if (rpc.method === "eth_getBlockByNumber" && rpc.params[0] === "latest") return ok(rpc, header(head));
+      if (rpc.method === "eth_getLogs") return ok(rpc, [{ ...rawLog(10), blockTimestamp: q(1010) }]);
+    } });
+  const run = (source = createScamRpcSource({ ...options, historySession: port })) => source.withBatch(
+    request({ deadlineMs: now + 5_000 }), async (batch) => batch.logs(await batch.pool(0), query("9", "12")));
+  await run();
+  const original = stored;
+  assert.equal(typeof original, "string");
+  now += 100;
+  head++;
+  calls.length = 0;
+  const reused = await run();
+  assert.deepEqual(reused.value.provenance, { reuse: "interval_cache", rawObservedAt: { fromMs: NOW, toMs: NOW } });
+  assert.equal(calls.filter(({ rpc }) => rpc.method === "eth_getLogs").length, 0);
+  for (const n of [9, 12]) assert.ok(calls.some(({ rpc }) => rpc.method === "eth_getBlockByNumber" && rpc.params[0] === q(n)));
+  head--;
+  await assert.rejects(run(), failure("reorg"));
+  assert.equal(stored, undefined, "A known reorg cannot survive a worker stop");
+  assert.equal((await run()).value.provenance, undefined);
+  stored = original;
+  now += historyCacheOptions().ttlMs;
+  assert.equal((await run()).value.provenance, undefined, "Restoring cannot renew the original TTL");
+  const malformed = JSON.parse(stored);
+  malformed.entries[0].logs[0].transactionHash = "invalid";
+  stored = JSON.stringify(malformed);
+  assert.equal((await run()).value.provenance, undefined, "An invalid checkpoint falls back to a fresh query");
+});
+
+test("aborting while taking a session checkpoint cannot restore late data into another batch", async () => {
+  const { options } = fixture({ head: 25, historyCache: historyCacheOptions() });
+  const deferredTake = deferred(), entered = deferred();
+  let stored, blocked = false;
+  const port = {
+    discard() { stored = undefined; },
+    async take(restore) {
+      const old = stored; stored = undefined;
+      if (blocked) { blocked = false; entered.resolve(); await deferredTake.promise; }
+      return restore ? old : undefined;
+    },
+    async save(checkpoint) { stored = checkpoint; },
+  };
+  const source = () => createScamRpcSource({ ...options, historySession: port });
+  const run = (s, signal) => s.withBatch(request({ signal }), async batch => batch.logs(await batch.pool(0), query("9", "12")));
+  await run(source());
+  const next = source();
+  const controller = new AbortController();
+  blocked = true;
+  const aborted = assert.rejects(run(next, controller.signal), failure("aborted"));
+  await entered.promise;
+  controller.abort();
+  await aborted;
+  deferredTake.resolve();
+  await turn();
+  assert.equal((await run(next)).value.provenance, undefined);
+});
+
+test("unavailable session storage keeps the normal verified cold path", async () => {
+  const { options, calls } = fixture({ head: 25, historyCache: historyCacheOptions() });
+  for (const denied of ["take", "save"]) {
+    const source = createScamRpcSource({ ...options, historySession: {
+      discard() {},
+      async take() { if (denied === "take") throw Error("no access"); },
+      async save() { if (denied === "save") throw Error("quota exceeded"); },
+    } });
+    calls.length = 0;
+    const result = await source.withBatch(request(), async (batch) => batch.logs(await batch.pool(0), query("9", "12")));
+    assert.equal(result.value.provenance, undefined);
+    assert.equal(calls.filter(({ rpc }) => rpc.method === "eth_getLogs").length, 1);
+  }
+});
+
+test("a stalled checkpoint read or prior write yields to cold RPC and cannot restore or publish later", async () => {
+  for (const delay of ["read", "write"]) {
+    const { options, calls } = fixture({ head: 25, historyCache: historyCacheOptions() });
+    const pending = deferred();
+    let discarded = false, saved, reads = 0;
+    const port = {
+      discard() { discarded = true; saved = undefined; },
+      async take(restore) {
+        reads++;
+        if (delay === "read") await pending.promise;
+        const original = saved; saved = undefined;
+        return restore ? original : undefined;
+      },
+      async save(value) {
+        if (delay === "write") await pending.promise;
+        if (!discarded) saved = value;
+      },
+    };
+    const source = createScamRpcSource({ ...options, historySession: port });
+    const fetchRange = (from, to) => source.withBatch(request(), async batch => batch.logs(await batch.pool(0), query(from, to)));
+    if (delay === "write") await fetchRange("9", "12");
+    calls.length = 0;
+    const cold = await fetchRange("13", "15");
+    assert.equal(cold.value.provenance, undefined);
+    assert.equal(calls.filter(({ rpc }) => rpc.method === "eth_getLogs").length, 1);
+    assert.equal(discarded, true, "Cold RPC finishes before the storage operation settles");
+    pending.resolve();
+    await turn();
+    assert.equal(saved, undefined);
+    assert.equal(reads, 1, "The revoked port is never reopened");
+  }
+});

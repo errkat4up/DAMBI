@@ -592,3 +592,6 @@ Core/WASM 빌드·TypeScript·관련 Rust Clippy·diff 검사를 통과했다. �
 - 실제 241블록·Sync/Swap 각 1건의 데모 정책(`kkori-giwa-sepolia-demo-v1`) 결과는 **WARN 2 / PASS 0 / UNKNOWN 0**, 만료 **2026-11-29 18:59 KST**다. 실거래 다음 0거래량 버킷의 하락이 겹친 두 lookback 슬롯에서 경고로 집계됐다. 운영 preset 보정 결과로 해석하지 않는다.
 
 사용자 승인한 임시 HTTPS로 evidence/raw를 제공하며 발급 전 원본 길이·SHA-256과 manifest 해시를 검증했다. SDK 검증은 온체인 상태와 manifest 범위이며 원본 분석 전체 재계산은 포함하지 않는다. 원본·서명 journal·SDK 결과·최종 DB 백업은 `~/.config/dambi/kkori-k7/`에 보존했다. 배포 pin은 공식 GIWA genesis 및 Explorer runtime과 대조했으나 implementation은 Explorer의 partial verification 상태여서 독립 재현 빌드 검증으로 주장하지 않는다. 남은 범위는 실제 갱신·철회 수용, 운영 preset·스케줄·정식 근거 호스팅 및 Dojang 연동이다. 비공개 접속값은 커밋에 포함하지 않았고 원격 푸시는 하지 않았다.
+
+
+PR 통합 검증(2026-11-29, `be83ed1` + `main@2c6b0eb`): 소스 복사 목록과 소비자 시험 충돌을 양쪽 기능 보존으로 해결하고, Anvil/Hub가 같은 검증 tarball의 dist를 사용하도록 CI 순서를 보정했다. 통합 소스로 Native/WASM 재빌드·타입 검사를 통과했고, Native session **31/31**, SDK runtime·adapter **277/277**, Node/Chromium 동일 tarball **20개 그룹**, CI 선택·격리·목록·정책 **26/26**, worker wire **1/1**을 통과했다(실패·skip 0). 원격 PR CI와 병합은 이후 GitHub 상태에서 확인한다.

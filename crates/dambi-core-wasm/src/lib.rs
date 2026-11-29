@@ -53,6 +53,22 @@ impl WasmCore {
             .map_err(|error| JsValue::from_str(&json!(error).to_string()))
     }
 
+    /// Avoid JSON-escaping and re-scanning the decoder in the SDK config.
+    /// The legacy three-argument constructor remains an inline JSON contract.
+    pub fn with_decoder_snapshot(
+        config_json: &str,
+        policy_json: &str,
+        artifact: &str,
+        now_ms: f64,
+    ) -> Result<WasmCore, JsValue> {
+        let result = integer(now_ms, "nowMs").and_then(|now| {
+            CoreSession::with_decoder_snapshot(config_json, policy_json, artifact, now)
+        });
+        result
+            .map(|session| Self { session })
+            .map_err(|error| JsValue::from_str(&json!(error).to_string()))
+    }
+
     pub fn plan(&mut self, request_json: &str, now_ms: f64) -> String {
         envelope(integer(now_ms, "nowMs").and_then(|now| self.session.plan(request_json, now)))
     }

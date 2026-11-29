@@ -50,16 +50,8 @@ impl DecoderRegistry {
             witness_type: input.witness_type.clone(),
         };
 
-        let (bundle_id, bundle_value) = {
-                let state = self;
-                state.typed_data_bridge.get(&key).and_then(|bundle_id| {
-                    state
-                        .bundles
-                        .get(bundle_id)
-                        .cloned()
-                        .map(|b| (bundle_id.clone(), b))
-                })
-            }
+        let (bundle_id, bundle_value) = self.bundle_by_id(self.typed_data_bridge.get(&key))
+            .map_err(|e| EngineErrorDto::new("invalid_bundle_json",e))?
             .ok_or_else(|| {
                 EngineErrorDto::new(
                     "no_typed_data_mapper",
@@ -258,12 +250,8 @@ impl DecoderRegistry {
             primary_type: input.primary_type.clone(),
             witness_type: input.witness_type.clone(),
         };
-        let (bundle_id, bundle_value) = {
-                let state = self;
-                state.typed_data_bridge.get(&key).and_then(|bundle_id| {
-                    state.bundles.get(bundle_id).cloned().map(|bundle| (bundle_id.clone(), bundle))
-                })
-            }
+        let (bundle_id, bundle_value) = self.bundle_by_id(self.typed_data_bridge.get(&key))
+            .map_err(|e| TypedDataError::new("invalid_bundle_json",e,None))?
             .ok_or_else(|| TypedDataError::new(
                 "no_typed_data_mapper",
                 "no installed typed-data mapper for this routing key; detailed validation not performed",

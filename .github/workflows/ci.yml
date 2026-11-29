@@ -162,6 +162,22 @@ jobs:
         run: cargo doc --manifest-path crates/policy-server/Cargo.toml --locked --workspace --no-deps --all-features
 
   # Rust 잡과 의존이 없으므로 병렬로 돈다. extension은 wasm과 core의 산출물을 재사용한다.
+      - name: Package the tested Hub binaries for local-chain integration
+        if: needs.changes.outputs.core != 'false'
+        run: |
+          cargo build --manifest-path crates/policy-server/Cargo.toml --locked -p policy-server --bin policy-server --bin migrate
+          mkdir -p "$RUNNER_TEMP/hub-bin"
+          for bin in policy-server migrate; do
+            strip "crates/policy-server/target/debug/$bin" -o "$RUNNER_TEMP/hub-bin/$bin"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.core != 'false'
+        with:
+          name: hub-integration-binaries
+          path: ${{ runner.temp }}/hub-bin/
+          if-no-files-found: error
+
   wasm:
     name: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name && github.event.label.name != 'ci:full' && 'ignored-label-wasm' || 'wasm' }}
     needs: changes
@@ -469,11 +485,11 @@ jobs:
           path: ${{ runner.temp }}/dambi-sdk-isolated/artifacts/*.tgz
           if-no-files-found: error
 
-  # Exercise the same package in standalone Node and Chromium consumers.
+  # Exercise the same package in standalone Node, Chromium and local registry wallet consumers.
   # No second Rust/WASM build or external policy/RPC service is needed.
   core-consumers:
     name: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name && github.event.label.name != 'ci:full' && 'ignored-label-core-consumers' || 'core-consumers' }}
-    needs: [changes, core]
+    needs: [changes, core, rust-server]
     if: ${{ always() && !cancelled() && !(github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name && github.event.label.name != 'ci:full') && needs.core.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.core-consumers != 'false') }}
     runs-on: ubuntu-latest
     steps:
@@ -494,7 +510,7 @@ jobs:
       - name: Install Chromium
         run: node scripts/sdk/consumer-tools/node_modules/playwright/cli.js install --with-deps chromium
 
-      - name: Tarball consumers (Node + types + Chromium)
+      - name: Select the isolated Core tarball
         run: |
           shopt -s nullglob
           packages=("$RUNNER_TEMP/core-consumer-package/"*.tgz)
@@ -502,4 +518,75 @@ jobs:
             echo "::error::Expected exactly one isolated Core package"
             exit 1
           fi
-          npm run core:test:consumers -- --tarball "${packages[0]}"
+          tarball=${packages[0]}
+          echo "DAMBI_TEST_CORE_TARBALL=$tarball" >> "$GITHUB_ENV"
+          echo "DAMBI_TEST_CORE_TARBALL_SHA256=$(sha256sum < "$tarball" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Tarball consumers (Node + types + Chromium)
+        run: npm run core:test:consumers -- --tarball "$DAMBI_TEST_CORE_TARBALL"
+
+      - name: Install Foundry for the local policy registry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: v1.5.1
+
+      - name: Install registry publisher dependencies
+        run: npm ci --prefix registryV2 --no-audit --no-fund
+
+      - name: Stage verified Core dist for local-chain tests
+        run: |
+          set -euo pipefail
+          test ! -e packages/core/dist
+          core_local_chain_dir=$(mktemp -d "$RUNNER_TEMP/core-local-chain.XXXXXX")
+          tar -xzf "$DAMBI_TEST_CORE_TARBALL" -C "$core_local_chain_dir"
+          mv "$core_local_chain_dir/package/dist" packages/core/dist
+          for entry in index.js adapters/kkori/client.js adapters/kkori/codec.js runtime/wasm/dambi_core_wasm_bg.wasm; do
+            test -s "packages/core/dist/$entry" || {
+              echo "::error::Verified Core package is missing $entry"
+              exit 1
+            }
+          done
+
+      - name: Test the registry and wallet against Anvil
+        env:
+          DAMBI_TEST_RPC_URL: http://127.0.0.1:8545
+        run: |
+          forge test --root contracts/policy-registry
+          anvil_log="$RUNNER_TEMP/policy-registry-anvil.log"
+          anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --accounts 0 --silent > "$anvil_log" 2>&1 &
+          anvil_pid=$!
+          trap 'kill "$anvil_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if ! kill -0 "$anvil_pid"; then cat "$anvil_log"; exit 1; fi
+            if cast chain-id --rpc-url "$DAMBI_TEST_RPC_URL" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          test "$(cast chain-id --rpc-url "$DAMBI_TEST_RPC_URL")" = 31337
+          npm run core:test:anvil
+
+      - uses: actions/download-artifact@v4
+        if: needs.rust-server.result == 'success'
+        with:
+          name: hub-integration-binaries
+          path: ${{ runner.temp }}/hub-bin
+
+      - name: Hub approval and local-chain publication
+        if: needs.rust-server.result == 'success'
+        env:
+          DAMBI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:25432/postgres
+          DAMBI_TEST_RPC_URL: http://127.0.0.1:28545
+          DAMBI_TEST_POLICY_SERVER_BIN: ${{ runner.temp }}/hub-bin/policy-server
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP"/hub-bin/*
+          docker run -d --rm --name hub-test-postgres -p 127.0.0.1:25432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16
+          anvil --host 127.0.0.1 --port 28545 --silent &
+          anvil_pid=$!
+          trap 'kill "$anvil_pid" || true; docker stop hub-test-postgres >/dev/null' EXIT
+          for attempt in {1..40}; do
+            if pg_isready -d "$DAMBI_TEST_DATABASE_URL" && cast chain-id --rpc-url "$DAMBI_TEST_RPC_URL"; then break; fi
+            sleep 1
+          done
+          POLICY_DB_MIGRATIONS_DIR="$PWD/crates/policy-server/db/migrations" DATABASE_URL="$DAMBI_TEST_DATABASE_URL" "$RUNNER_TEMP/hub-bin/migrate"
+          npm run --prefix registryV2 test:hub-publisher
+          node --test contracts/policy-registry/test/hub-publication.anvil.test.mjs

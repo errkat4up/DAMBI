@@ -255,6 +255,47 @@ test('Core artifact staging handles a fresh checkout and rejects missing, ambigu
   }
 });
 
+test('local-chain consumers stage the verified package before Kkori and reuse it for Hub tests', () => {
+  const consumer = jobs.find(({ id }) => id === 'core-consumers').body;
+  const name = 'Stage verified Core dist for local-chain tests';
+  const body = step(consumer, name);
+  assert.ok(consumer.indexOf('Select the isolated Core tarball') < consumer.indexOf(name));
+  for (const dependent of ['Test the registry and wallet against Anvil', 'Hub approval and local-chain publication']) {
+    assert.ok(consumer.indexOf(name) < consumer.indexOf(dependent), `${dependent} needs the staged package`);
+    assert.doesNotMatch(step(consumer, dependent), /mv .*packages\/core\/dist|tar -xzf/);
+  }
+  assert.doesNotMatch(body, /^        if:/m, 'Kkori staging cannot depend on the optional Hub job');
+  assert.doesNotMatch(consumer, /(?:npm|yarn) (?:pack|.*core:build)|wasm-pack/);
+  assert.equal(consumer.match(/npm ci --prefix registryV2/g)?.length, 1, 'all local-chain tests share the registry toolchain');
+  const script = body.split('        run: |\n')[1].split('\n')
+    .filter((line) => line.trim()).map((line) => line.slice(10)).join('\n');
+  const entries = ['index.js', 'adapters/kkori/client.js', 'adapters/kkori/codec.js', 'runtime/wasm/dambi_core_wasm_bg.wasm'];
+  const root = mkdtempSync(join(tmpdir(), 'dambi-chain-staging-'));
+  try {
+    for (const scenario of ['complete', 'missing-codec']) {
+      const cwd = join(root, scenario), source = join(cwd, 'source'), runnerTemp = join(cwd, 'runner');
+      mkdirSync(runnerTemp, { recursive: true });
+      mkdirSync(join(cwd, 'packages/core'), { recursive: true });
+      for (const entry of entries) {
+        if (scenario === 'missing-codec' && entry.endsWith('/codec.js')) continue;
+        const path = join(source, 'package/dist', entry);
+        mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, 'verified tarball');
+      }
+      const tarball = join(runnerTemp, 'verified-core.tgz');
+      const tar = spawnSync('tar', ['-czf', tarball, '-C', source, 'package']);
+      assert.equal(tar.status, 0, tar.stderr?.toString());
+      const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+        cwd, env: { ...process.env, RUNNER_TEMP: runnerTemp, DAMBI_TEST_CORE_TARBALL: tarball }, encoding: 'utf8',
+      });
+      if (result.error) throw result.error;
+      assert.equal(result.status === 0, scenario === 'complete', `${scenario}: ${result.stderr}`);
+      if (scenario === 'complete') {
+        for (const entry of entries) assert.equal(readFileSync(join(cwd, 'packages/core/dist', entry), 'utf8'), 'verified tarball');
+      }
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('extension release builds production Core once from the tag before packaging without weakening release guards', () => {
   const release = readFileSync(new URL('../../.github/workflows/extension-release.yml', import.meta.url), 'utf8');
   const build = step(release, 'Build Core SDK for extension release');
