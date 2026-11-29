@@ -629,6 +629,7 @@ paths:
                         version: { type: string }
                         contentDigest: { type: string }
                         state: { type: string, enum: [approved, claimed] }
+                        dispatchId: { type: string, format: uuid, description: Original dispatch for a claimed item }
                   nextCursor: { type: string, nullable: true }
         "401": { description: Missing or invalid access token }
         "403": { description: Administrator and operator credentials required }

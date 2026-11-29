@@ -40,7 +40,7 @@ import canonicalize from "canonicalize";
 import { p256 } from "@noble/curves/nist.js";
 import {
   loadPolicies, signPayload, MAX_SEQUENCE,
-  type BundlePayload, type PublishOptions, type RegistryReference, type SignedPolicyBundle,
+  type BundlePayload, type PolicyEntry, type PublishOptions, type RegistryReference, type SignedPolicyBundle,
 } from "./publish-policy-bundle.js";
 
 export interface RegistryConfig {
@@ -252,13 +252,13 @@ export function validateIntent(client: RegistryClient, intent: Intent, now = Mat
 }
 
 export async function prepareOnchainPolicy(client: RegistryClient, options: {
-  repoRoot: string; set?: string; issuedAt?: number; expiresAt: number; signing: PublishOptions;
-}): Promise<Intent> {
+  issuedAt?: number; expiresAt: number; signing: PublishOptions;
+} & ({ repoRoot: string; set?: string } | { policies: PolicyEntry[] })): Promise<Intent> {
   await client.guard(); // before loading a signing key or invoking KMS
   const current = await client.read();
   if (current.head === MAX_SEQUENCE) throw new Error("sequence exhausted");
   const payload: BundlePayload = {
-    policies: loadPolicies(options.repoRoot, options.set ?? "day1-safety"),
+    policies: "policies" in options ? options.policies : loadPolicies(options.repoRoot, options.set ?? "day1-safety"),
     sequence: current.head + 1,
     issued_at: options.issuedAt ?? Math.floor(Date.now() / 1000),
     expires_at: options.expiresAt,
@@ -273,8 +273,8 @@ export async function prepareOnchainPolicy(client: RegistryClient, options: {
   return intent;
 }
 
-export function publicationData(client: RegistryClient, intent: Intent): string {
-  const payload = validateIntent(client, intent);
+export function publicationData(client: RegistryClient, intent: Intent, verifyAt?: number): string {
+  const payload = validateIntent(client, intent, verifyAt);
   return abi("calldata", PUBLISH, [scopeId(client.config), String(intent.expectedCurrent), String(payload.sequence),
     sha256(Buffer.from(intent.signed.payload)), hex(intent.signed.payload),
     "0x" + Buffer.from(intent.signed.signature, "base64").toString("hex"), intent.signed.key_id]);
@@ -296,6 +296,65 @@ export interface OnchainPublishOptions {
   onSubmitted?: (hash: string) => Promise<void> | void;
   attempts?: number;
   pollMs?: number;
+}
+/** A known transaction still waiting for a canonical finalized receipt. */
+export class PublicationPendingError extends Error {}
+
+async function matchedReceipt(client: RegistryClient, hash: string, data: string, allowFailure: boolean): Promise<Receipt | undefined> {
+  const found = await client.rpc<Receipt | null>("eth_getTransactionReceipt", [hash]);
+  if (found) {
+    const retryableFailure = found.status === "0x0" && allowFailure;
+    if (found.transactionHash?.toLowerCase() !== hash.toLowerCase()
+        || (found.status !== "0x1" && !retryableFailure)
+        || found.to?.toLowerCase() !== client.config.registry || !HASH.test(found.blockHash)) {
+      throw new Error("transaction receipt failed/mismatched");
+    }
+    quantity(found.blockNumber);
+    quantity(found.gasUsed);
+    const transaction = await client.rpc<{
+      hash: string; from: string; to: string; input: string; chainId: string;
+      value: string; blockHash: string; blockNumber: string;
+    } | null>("eth_getTransactionByHash", [hash]);
+    if (!transaction || transaction.hash?.toLowerCase() !== hash.toLowerCase()
+        || transaction.from?.toLowerCase() !== client.config.sender
+        || transaction.to?.toLowerCase() !== client.config.registry
+        || transaction.input?.toLowerCase() !== data.toLowerCase()
+        || transaction.blockHash?.toLowerCase() !== found.blockHash.toLowerCase()
+        || quantity(transaction.blockNumber) !== quantity(found.blockNumber)
+        || quantity(transaction.value) !== 0n
+        || quantity(transaction.chainId) !== BigInt(client.chainId)) throw new Error("receipt transaction mismatch");
+    return found;
+  }
+  return undefined;
+}
+
+/** Read-only recovery of an original submission. A later expiry, rotation,
+ * supersession or revocation cannot erase a historical successful transaction.
+ * This function takes no wallet and never treats the row as currently usable.
+ */
+export async function finalizedSubmission(client: RegistryClient, intent: Intent, hash: string): Promise<Receipt> {
+  if (!HASH.test(hash) || client.config.finality !== "finalized") throw new Error("finalized transaction hash required");
+  if (quantity(await client.rpc("eth_chainId", [])) !== BigInt(client.chainId)) throw new Error("RPC chain ID mismatch");
+  const { issued_at: issuedAt } = JSON.parse(intent.signed.payload) as BundlePayload;
+  const data = publicationData(client, intent, issuedAt);
+  const receipt = await matchedReceipt(client, hash, data, true);
+  if (!receipt) throw new PublicationPendingError("publication receipt unavailable");
+  const header = (block: string) => client.rpc<{ hash: string; number: string } | null>("eth_getBlockByNumber", [block, false]);
+  const finalized = await header("finalized");
+  if (!finalized || !HASH.test(finalized.hash) || quantity(finalized.number) < quantity(receipt.blockNumber)) {
+    throw new PublicationPendingError("publication receipt not yet finalized");
+  }
+  const sequence = intent.expectedCurrent + 1;
+  const stored = await client.read(sequence, finalized.number);
+  if (receipt.status === "0x1" && (stored.head < sequence || stored.status === 0 || !matches(stored, intent))) {
+    throw new Error("historical registry publication mismatch");
+  }
+  if (receipt.status === "0x0" && matches(stored, intent)) {
+    throw new Error("signed policy already recorded: reconcile the original successful transaction");
+  }
+  const [canonical, anchor] = await Promise.all([header(receipt.blockNumber), header(finalized.number)]);
+  if (canonical?.hash !== receipt.blockHash || anchor?.hash !== finalized.hash) throw new Error("receipt/finality block changed");
+  return receipt;
 }
 
 export async function publishOnchainPolicy(client: RegistryClient, intent: Intent, submit: Submit, options: OnchainPublishOptions = {}): Promise<{ outcome: "confirmed" | "reconciled"; receipt?: Receipt; blockNumber: string; blockHash: string }> {
@@ -328,31 +387,7 @@ export async function publishOnchainPolicy(client: RegistryClient, intent: Inten
   for (let attempt = 0; attempt < attempts; attempt++) {
     // RPC errors remain errors, never revocation and never successful retries.
     if (hash && !receipt) {
-      const found = await client.rpc<Receipt | null>("eth_getTransactionReceipt", [hash]);
-      if (found) {
-        const retryableFailure = found.status === "0x0" && options.retryFailed === true
-          && hash === options.transactionHash;
-        if (found.transactionHash?.toLowerCase() !== hash.toLowerCase()
-            || (found.status !== "0x1" && !retryableFailure)
-            || found.to?.toLowerCase() !== client.config.registry || !HASH.test(found.blockHash)) {
-          throw new Error("transaction receipt failed/mismatched");
-        }
-        quantity(found.blockNumber);
-        quantity(found.gasUsed);
-        const transaction = await client.rpc<{
-          hash: string; from: string; to: string; input: string; chainId: string;
-          value: string; blockHash: string; blockNumber: string;
-        } | null>("eth_getTransactionByHash", [hash]);
-        if (!transaction || transaction.hash?.toLowerCase() !== hash.toLowerCase()
-            || transaction.from?.toLowerCase() !== client.config.sender
-            || transaction.to?.toLowerCase() !== client.config.registry
-            || transaction.input?.toLowerCase() !== data.toLowerCase()
-            || transaction.blockHash?.toLowerCase() !== found.blockHash.toLowerCase()
-            || quantity(transaction.blockNumber) !== quantity(found.blockNumber)
-            || quantity(transaction.value) !== 0n
-            || quantity(transaction.chainId) !== BigInt(client.chainId)) throw new Error("receipt transaction mismatch");
-        receipt = found;
-      }
+      receipt = await matchedReceipt(client, hash, data, options.retryFailed === true && hash === options.transactionHash);
     }
     const block = await client.rpc<{ number: string; hash: string } | null>(
       "eth_getBlockByNumber", [client.config.finality, false],
@@ -390,10 +425,15 @@ export async function publishOnchainPolicy(client: RegistryClient, intent: Inten
     }
     if (attempt + 1 < attempts) await delay(pollMs);
   }
-  throw new Error("confirmation pending: retain transaction hash and reuse the same intent");
+  throw new PublicationPendingError("confirmation pending: retain transaction hash and reuse the same intent");
 }
 
 interface HashJournal { hashes: string[]; submitting: boolean }
+
+export function storedSubmission(intentPath: string): { hash?: string; submitting: boolean } {
+  const journal = readHashJournal(resolve(intentPath) + ".txhash");
+  return { hash: journal.hashes.at(-1), submitting: journal.submitting };
+}
 
 function readHashJournal(path: string): HashJournal {
   if (!existsSync(path)) return { hashes: [], submitting: false };
@@ -434,7 +474,10 @@ function writeHashJournal(path: string, journal: HashJournal): void {
  */
 export async function publishStoredIntent(
   client: RegistryClient, intentPath: string, submit: Submit,
-  options: Omit<OnchainPublishOptions, "transactionHash"> = {},
+  options: Omit<OnchainPublishOptions, "transactionHash"> & {
+    /** A reversible precondition, before the journal enters its uncertain wallet state. */
+    beforeSubmit?: (tx: Transaction) => Promise<void>;
+  } = {},
 ): ReturnType<typeof publishOnchainPolicy> {
   const hashPath = resolve(intentPath) + ".txhash";
   const lockPath = hashPath + ".lock";
@@ -444,6 +487,7 @@ export async function publishStoredIntent(
     const journal = readHashJournal(hashPath);
     if (journal.submitting) throw new Error("submission outcome unknown: transaction journal requires reconciliation; no resend");
     return await publishOnchainPolicy(client, intent, async (tx) => {
+      await options.beforeSubmit?.(tx);
       journal.submitting = true;
       writeHashJournal(hashPath, journal);
       return submit(tx);
@@ -472,6 +516,9 @@ async function main(argv: string[]): Promise<void> {
     throw new Error("usage: prepare config intent expiresUnixSec | publish config intent walletModule | retry-failed config intent walletModule");
   }
   const client = new RegistryClient(JSON.parse(readFileSync(configPath!, "utf8")) as RegistryConfig);
+  if (client.config.profile.startsWith("hub-")) {
+    throw new Error("Hub listing profiles require the version approval flow: use publish:hub-policy");
+  }
   await client.guard();
   if (command === "prepare") {
     const intent = await prepareOnchainPolicy(client, {

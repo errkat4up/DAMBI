@@ -468,7 +468,7 @@ async fn queue_page(pool: &PgPool, req: &QueueRequest) -> Result<Value, Error> {
             )
         }
     };
-    let rows = query("SELECT a.listing_id,a.version,a.content_digest,l.kind,v.cedar_text,v.manifest,v.members,
+    let rows = query("SELECT a.listing_id,a.version,a.content_digest,d.dispatch_id,l.kind,v.cedar_text,v.manifest,v.members,
         COALESCE(d.state, 'approved') AS state FROM market_onchain_releases a
         JOIN market_listings l ON l.id=a.listing_id
         JOIN market_listing_versions v ON v.listing_id=a.listing_id AND v.version=a.version
@@ -496,7 +496,11 @@ async fn queue_page(pool: &PgPool, req: &QueueRequest) -> Result<Value, Error> {
             || executable_content(row)
                 .is_ok_and(|body| format!("0x{}", hex::encode(Sha256::digest(body))) == digest)
         {
-            items.push(json!({"listingId":listing,"version":row.get::<String,_>("version"),"contentDigest":digest,"state":row.get::<String,_>("state")}));
+            let mut item = json!({"listingId":listing,"version":row.get::<String,_>("version"),"contentDigest":digest,"state":row.get::<String,_>("state")});
+            if let Some(dispatch_id) = row.get::<Option<Uuid>, _>("dispatch_id") {
+                item["dispatchId"] = json!(dispatch_id);
+            }
+            items.push(item);
         }
     }
     Ok(json!({"items":items, "nextCursor":next}))

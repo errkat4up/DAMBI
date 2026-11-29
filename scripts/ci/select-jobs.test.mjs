@@ -85,6 +85,9 @@ test('Core package and consumer sources select the package producer and all pack
 
 test('server edits stay scoped except the handler consumed by extension catalog validation', () => {
   expectJobs(selectJobs(modified('crates/policy-server/db/src/lib.rs')), ['rust-server']);
+  for (const path of ['crates/policy-server/server/src/onchain_releases.rs', 'packages/core/src/adapters/policy/onchain-policy.ts']) {
+    expectJobs(selectJobs(modified(path)), ['rust-server', ...coreExtensionJobs]);
+  }
   expectJobs(selectJobs(modified('crates/policy-server/server/src/handler.rs')),
     ['rust-server', ...coreExtensionJobs]);
   expectJobs(selectJobs(modified(
