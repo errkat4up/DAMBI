@@ -78,6 +78,10 @@ describe("optional Scam Filter host", () => {
   it("reports invalid local configuration and initialization failure separately", async () => {
     const invalid = createScamHost({ readConfig: async () => null, open: vi.fn() });
     expect(await invalid.begin(message()).promise).toMatchObject({ kind: "unavailable", reason: "invalid_configuration" });
+    const supplied = config();
+    Object.assign(supplied.facts.scam.rpc, { historySession: { take: "forged", save: "forged" } });
+    const injected = createScamHost({ readConfig: async () => supplied });
+    expect(await injected.begin(message()).promise).toMatchObject({ kind: "unavailable", reason: "invalid_configuration" });
     const open = vi.fn().mockRejectedValueOnce(new Error("unreachable source")).mockResolvedValueOnce(runtime());
     const failed = createScamHost({ readConfig: async () => config(), open });
     expect(await failed.begin(message()).promise).toMatchObject({ kind: "unavailable", reason: "initialization_failed" });
