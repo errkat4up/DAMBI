@@ -511,7 +511,8 @@ jobs:
           DAMBI_TEST_RPC_URL: http://127.0.0.1:8545
         run: |
           forge test --root contracts/policy-registry
-          anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --accounts 0 --silent &
+          anvil_log="$RUNNER_TEMP/policy-registry-anvil.log"
+          anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --accounts 0 --silent > "$anvil_log" 2>&1 &
           anvil_pid=$!
           trap 'kill "$anvil_pid" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
