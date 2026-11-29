@@ -14,6 +14,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // Build the Foundry contract and @dambi/core first. Run with DAMBI_TEST_RPC_URL pointing
 // at a dedicated loopback Anvil (31337). DAMBI_TEST_CORE_TARBALL selects an exact CI
 // package; otherwise pack the compiled workspace once. No registry download is needed.
+// Optional DAMBI_TEST_CORE_TARBALL_SHA256 requires an explicit tarball and verifies
+// its exact bytes before installation (64 lowercase hex characters, no prefix).
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const registryRequire = createRequire(new URL("../../../registryV2/package.json", import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -23,12 +25,23 @@ async function installWallet(t) {
   const dir = await mkdtemp(join(tmpdir(), "policy-wallet-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   let tarball = process.env.DAMBI_TEST_CORE_TARBALL;
+  const expectedSha256 = process.env.DAMBI_TEST_CORE_TARBALL_SHA256;
+  if (expectedSha256 !== undefined) {
+    assert.ok(tarball, "DAMBI_TEST_CORE_TARBALL_SHA256 requires explicit DAMBI_TEST_CORE_TARBALL");
+    assert.ok(expectedSha256.length === 64 && /^[0-9a-f]{64}$/.test(expectedSha256),
+      "DAMBI_TEST_CORE_TARBALL_SHA256 must be exactly 64 lowercase hex characters");
+  }
   if (!tarball) {
     const [packed] = JSON.parse(command("npm", ["pack", "--json", "--offline", "--ignore-scripts",
       "--pack-destination", dir], join(root, "packages/core")));
     tarball = join(dir, packed.filename);
   }
   const bytes = await readFile(tarball);
+  const actualSha256 = sha256(bytes);
+  if (expectedSha256 !== undefined) {
+    assert.equal(actualSha256, expectedSha256,
+      "DAMBI_TEST_CORE_TARBALL_SHA256 does not match the supplied tarball bytes");
+  }
   await writeFile(join(dir, "package.json"), JSON.stringify({ private: true, type: "module" }));
   command("npm", ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
     "--package-lock=false", resolve(tarball)], dir);
@@ -37,7 +50,7 @@ async function installWallet(t) {
   await writeFile(entry, 'export { createCore, CoreError } from "@dambi/core";\n'
     + 'export { decoderSnapshot, decoderSnapshotInfo } from "@dambi/core/decoders";\n'
     + 'export { createOnchainPolicySource } from "@dambi/core/adapters";\n');
-  t.diagnostic(JSON.stringify({ tarballSha256: sha256(bytes), packageSource:
+  t.diagnostic(JSON.stringify({ tarballSha256: actualSha256, packageSource:
     process.env.DAMBI_TEST_CORE_TARBALL ? "supplied" : "workspace-pack" }));
   return () => import(pathToFileURL(entry).href);
 }
