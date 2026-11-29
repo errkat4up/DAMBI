@@ -31,7 +31,7 @@ interface State extends Intent, Listing {
   /** One dispatch is allowed across all workers preparing this release. */
   dispatchId: string;
 }
-export interface QueueItem extends Listing { state: "claimed" | "approved"; contentDigest: string }
+export interface QueueItem extends Listing { state: "claimed" | "approved"; contentDigest: string; dispatchId?: string }
 interface QueuePage { items: QueueItem[]; nextCursor: string | null }
 
 type Action = "approved" | "claim" | "finalize" | "fail";
@@ -69,7 +69,8 @@ export class HubClient {
     if (!Array.isArray(page.items) || page.items.length > 100 || (page.nextCursor !== null
         && (typeof page.nextCursor !== "string" || !page.nextCursor || page.nextCursor.length > 8192))
         || page.items.some(x => !x || !UUID.test(x.listingId) || !VERSION.test(x.version)
-          || !HASH.test(x.contentDigest) || !["approved", "claimed"].includes(x.state))) throw new Error("invalid Hub release queue");
+          || !HASH.test(x.contentDigest) || !["approved", "claimed"].includes(x.state)
+          || (x.state === "claimed" && !UUID.test(x.dispatchId ?? "")))) throw new Error("invalid Hub release queue");
     return page;
   }
 

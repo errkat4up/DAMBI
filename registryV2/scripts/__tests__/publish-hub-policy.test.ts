@@ -200,7 +200,7 @@ test("concurrent preparation elects one complete immutable dispatch with private
 
 test("drain follows an empty keyset page, passes a stuck claim, reports a pending original hash and never resends", async t => {
   const { dir } = fixture(t);
-  const published = { ...listing, contentDigest: approval().contentDigest, state: "claimed" };
+  const published = { ...listing, contentDigest: approval().contentDigest, state: "claimed", dispatchId: "8b5f3e76-6129-460e-b5f5-c12d4a3e3837" };
   const stuck = { ...published, listingId: "00000000-0000-0000-0000-000000000001" };
   const scopeKey = sha256(Buffer.from(JSON.stringify([31337, config.registry, config.env, listing.listingId, listing.version, published.contentDigest]))).slice(2);
   const path = join(dir, listing.listingId + "-" + scopeKey + ".json");

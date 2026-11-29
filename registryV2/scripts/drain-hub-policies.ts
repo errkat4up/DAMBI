@@ -66,6 +66,9 @@ async function processRelease(hub: HubClient, client: RegistryClient, item: Queu
   }
   const state = JSON.parse(readFileSync(statePath, "utf8"));
   if (state.contentDigest !== item.contentDigest) throw new Error("queued and stored content digests differ");
+  if (item.state === "claimed" && item.dispatchId !== state.dispatchId) {
+    throw new Error("different dispatch owns this claim; reconcile with its original state and transaction hash");
+  }
   const journal = storedSubmission(statePath);
   if (journal.submitting) throw new Error("wallet outcome unknown; reconcile the original transaction hash");
   if (journal.hash) return publishHubPolicy(hub, client, item, statePath, { transactionHash: journal.hash });
