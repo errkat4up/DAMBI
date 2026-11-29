@@ -77,6 +77,18 @@ label does not assert that every timeout originated in a required RPC call.
 
 The earlier F2 review log is retained in [development history](../../packages/core/docs/development-history.md).
 
+### Forwarding a checked transaction
+
+A wallet can call `mediateWalletTransaction({ core, readCurrent, confirm, forward,
+signal })` from `client.mjs` once per pending transaction. Have `readCurrent()`
+return the current `{ request, account, chainId }`, use `confirm` to display the
+request and warning, and pass the checked request from `forward` to the wallet.
+Use a request-specific abort signal for cancellation and deadlines. Coverage gaps
+stop by default. A host that allows explicit review can return `"confirm"` from
+`onCoverageGap`. After approval the example refreshes policies, checks the request
+again and verifies the wallet context before forwarding. A `review_again` result
+returns control to the host for a fresh review of the changed warning or policy.
+
 ## Measuring a complete SDK check
 
 `check-timing.mjs` measures one `core.check()` call with `performance.now()`. It

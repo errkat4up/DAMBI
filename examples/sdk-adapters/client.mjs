@@ -79,3 +79,89 @@ export async function createAdapterCore(settings, options) {
     enforcement: settings.enforcement,
   }, options);
 }
+
+// Example host for normalized transactions. readCurrent returns the wallet's current
+// account, chainId and unsigned request for this one pending interaction. The caller
+// owns the UI, a per-request abort/deadline signal, and the selected coverage policy.
+/**
+ * @typedef {Extract<import("@dambi/core").CheckRequest, {kind:"transaction"}>} WalletTransaction
+ * @typedef {{ request:WalletTransaction, account:string, chainId:string }} WalletContext
+ * @typedef {import("@dambi/core").Verdict} WalletVerdict
+ * @param {{core:import("@dambi/core").DambiCore, readCurrent:()=>WalletContext,
+ *   confirm:(input:{request:WalletTransaction, result:Pick<WalletVerdict,"decision"|"reasons"|"scam"|"diagnostics">&{version:string|null}, signal:AbortSignal})=>Promise<boolean>,
+ *   forward:(req:WalletTransaction)=>Promise<unknown>, signal:AbortSignal,
+ *   onCoverageGap?:(input:{summary:ReturnType<typeof describeCheck>, verdict:WalletVerdict})=>"stop"|"confirm"}} options
+ */
+export async function mediateWalletTransaction({ core, readCurrent, confirm, forward, signal,
+  onCoverageGap = () => "stop" }) {
+  const stopped = () => ({ status: signal.reason?.name === "TimeoutError" ? "expired" : "cancelled" });
+  if (signal.aborted) return stopped();
+  const read = () => structuredClone(readCurrent());
+  const first = read();
+  /** @param {WalletContext} value */
+  const matchesWallet = ({ request, account, chainId }) => request.kind === "transaction"
+    && typeof account === "string" && typeof request.from === "string"
+    && request.from.toLowerCase() === account.toLowerCase() && request.chainId === chainId;
+  if (!matchesWallet(first)) return { status: "context_changed" };
+  /** @param {WalletContext} value */
+  const same = value => JSON.stringify(first) === JSON.stringify(value);
+  /** @param {WalletContext} current */
+  async function changed(current) {
+    if (!matchesWallet(current)) return { status: "context_changed" };
+    const rechecked = await core.check(current.request, { signal });
+    return signal.aborted ? stopped() : { status: "request_changed", verdict: rechecked };
+  }
+  /** @param {WalletVerdict} verdict */
+  function disposition(verdict) {
+    const summary = describeCheck(verdict);
+    if (verdict.decision === "deny" || verdict.source !== "evaluated" || verdict.metadata.status !== "available"
+        || ["evaluation_failed", "fact_evaluation_failed", "unsupported_request"].includes(summary.status)) return "stop";
+    if (verdict.scam?.status === "insufficient" || summary.partial || summary.policyUnmatched) {
+      return onCoverageGap({ summary, verdict }) === "confirm" ? "confirm" : "stop";
+    }
+    if (verdict.decision === "warn") return "confirm";
+    return summary.reviewEligible ? "forward" : "stop";
+  }
+  /** @param {WalletVerdict} verdict */
+  const display = verdict => ({
+    decision: verdict.decision, reasons: verdict.reasons, scam: verdict.scam,
+    diagnostics: verdict.diagnostics, version: verdict.metadata.status === "available" ? verdict.metadata.policyVersion : null,
+  });
+  const result = await core.check(first.request, { signal });
+  if (signal.aborted) return stopped();
+  let current = read();
+  if (!same(current)) return changed(current);
+  const action = disposition(result);
+  if (action === "stop") return { status: "blocked", verdict: result };
+  if (action === "confirm") {
+    if (signal.aborted) return stopped();
+    /** @type {(value:boolean)=>void} */
+    let cancelChoice = () => {};
+    const cancelled = new Promise(resolve => { cancelChoice = resolve; });
+    const onAbort = () => cancelChoice(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+    let approved;
+    try {
+      approved = await Promise.race([
+        confirm({ request: structuredClone(first.request), result: structuredClone(display(result)), signal }), cancelled,
+      ]);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+    if (signal.aborted) return stopped();
+    if (approved !== true) return { status: "cancelled", verdict: result };
+    current = read();
+    if (!same(current)) return changed(current);
+    try { await core.refreshPolicies({ signal }); }
+    catch { return signal.aborted ? stopped() : { status: "unavailable" }; }
+    const fresh = await core.check(first.request, { signal });
+    if (signal.aborted) return stopped();
+    if (disposition(fresh) === "stop") return { status: "blocked", verdict: fresh };
+    if (JSON.stringify(display(fresh)) !== JSON.stringify(display(result))) return { status: "review_again", verdict: fresh };
+  }
+  current = read();
+  if (!same(current)) return changed(current);
+  if (signal.aborted) return stopped();
+  const response = await forward(first.request);
+  return { status: "forwarded", response };
+}

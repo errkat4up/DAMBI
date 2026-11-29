@@ -1,6 +1,6 @@
 // Copied beside the public example into the isolated consumer before execution.
 // This module runs unchanged under Node and Chromium; no workspace imports.
-import { createAdapterCore } from "./client.mjs";
+import { createAdapterCore, mediateWalletTransaction } from "./client.mjs";
 import { createCore } from "@dambi/core";
 import { createEvmFactProvider, createPolicyApiSource, createScamFactProvider } from "@dambi/core/adapters";
 import { decoderSnapshot } from "@dambi/core/decoders";
@@ -24,6 +24,42 @@ const failClosed = (verdict, code) => {
   equal(verdict.source, "fail_closed", "failure source");
   check(verdict.diagnostics.some((item) => item.code === code), `Missing failure diagnostic ${code}`);
 };
+
+async function verifyCoverageChoice(core, request, gap) {
+  const context = { request, chainId: request.chainId, account: request.from };
+  const expectedDecision = gap === "partial_decode" ? "warn" : "allow";
+  for (const [choice, approval, expectedStatus, expectedPrompts, expectedCalls] of [
+    ["stop", false, "blocked", 0, 0],
+    ["confirm", false, "cancelled", 1, 0],
+    ["confirm", true, "forwarded", 1, 1],
+  ]) {
+    let choices = 0;
+    let prompts = 0;
+    let calls = 0;
+    const result = await mediateWalletTransaction({
+      core, readCurrent: () => context, signal: AbortSignal.timeout(10_000),
+      onCoverageGap({ summary, verdict }) {
+        equal([verdict.source, verdict.decision], ["evaluated", expectedDecision], "original policy verdict");
+        if (gap === "scam_insufficient") equal(verdict.scam?.status, "insufficient", gap);
+        else if (gap === "partial_decode") equal(summary.partial, true, gap);
+        else equal(summary.policyUnmatched, true, gap);
+        choices++;
+        return choice;
+      },
+      async confirm() {
+        equal(calls, 0, "wallet must wait for confirmation");
+        prompts++;
+        return approval;
+      },
+      async forward(checked) {
+        equal(checked, request, "wallet receives the checked request");
+        calls++;
+      },
+    });
+    check(choices > 0, "wallet must consult its coverage policy");
+    equal([result.status, prompts, calls], [expectedStatus, expectedPrompts, expectedCalls], gap);
+  }
+}
 
 export async function runConsumerCases({ settings, giwa, control, browser = false, passed }) {
   await control("reset", { policy: "day1" });
@@ -109,6 +145,7 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
         equal(automatic.decision, "warn", `${entry.id}: automatic Unknown warning`);
         check(automatic.reasons.some((reason) => reason.policyId === "unknown-blind-sign-warning"),
           `${entry.id}: check must preserve the Unknown warning`);
+        if (entry.id === "other-output-token") await verifyCoverageChoice(core, request, "partial_decode");
       } else {
         equal(entry.expected, "malformed", `${entry.id}: fixture expectation`);
         let malformedError;
@@ -147,9 +184,19 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
     await passed("recorded GIWA raw swap + synthetic RPC executes the packaged real algorithm and fires r1");
   } finally { core.dispose(); }
 
+  core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
+    enforcement: settings.enforcement, scam: giwa.config, ports: {
+      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => { throw new Error("Bundle unavailable"); } },
+      fact: facts,
+    } });
+  try { await verifyCoverageChoice(core, giwa.request, "scam_insufficient"); }
+  finally { core.dispose(); }
+
   await control("reset", { policy: "optional" });
   core = await createAdapterCore(settings);
   try {
+    await verifyCoverageChoice(core, approve, "policy_unmatched");
+    await passed("wallet confirmation and stop choices govern partial decoding, incomplete scam analysis and unmatched policies");
     const began = Date.now();
     const verdict = await core.check(transfer);
     equal(verdict.decision, "warn", "full balance transfer decision");
