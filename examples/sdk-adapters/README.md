@@ -88,6 +88,10 @@ stop by default. A host that allows explicit review can return `"confirm"` from
 `onCoverageGap`. After approval the example refreshes policies, checks the request
 again and verifies the wallet context before forwarding. A `review_again` result
 returns control to the host for a fresh review of the changed warning or policy.
+The host also refreshes the configured scam bundle after approval. If it cannot
+revalidate a previously installed bundle, it returns `unavailable`. When the
+user already confirmed a missing bundle, the host can honor that choice only
+if a fresh check reports the same gap and decision.
 
 ## Measuring a complete SDK check
 

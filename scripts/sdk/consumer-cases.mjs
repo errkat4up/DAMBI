@@ -25,14 +25,17 @@ const failClosed = (verdict, code) => {
   check(verdict.diagnostics.some((item) => item.code === code), `Missing failure diagnostic ${code}`);
 };
 
-async function verifyCoverageChoice(core, request, gap) {
+const approvedCoverage = ["confirm", true, "forwarded", 1, 1];
+const coverageChoices = [
+  ["stop", false, "blocked", 0, 0],
+  ["confirm", false, "cancelled", 1, 0],
+  approvedCoverage,
+];
+
+async function verifyCoverageChoice(core, request, gap, cases = coverageChoices) {
   const context = { request, chainId: request.chainId, account: request.from };
   const expectedDecision = gap === "partial_decode" ? "warn" : "allow";
-  for (const [choice, approval, expectedStatus, expectedPrompts, expectedCalls] of [
-    ["stop", false, "blocked", 0, 0],
-    ["confirm", false, "cancelled", 1, 0],
-    ["confirm", true, "forwarded", 1, 1],
-  ]) {
+  for (const [choice, approval, expectedStatus, expectedPrompts, expectedCalls] of cases) {
     let choices = 0;
     let prompts = 0;
     let calls = 0;
@@ -40,8 +43,12 @@ async function verifyCoverageChoice(core, request, gap) {
       core, readCurrent: () => context, signal: AbortSignal.timeout(10_000),
       onCoverageGap({ summary, verdict }) {
         equal([verdict.source, verdict.decision], ["evaluated", expectedDecision], "original policy verdict");
-        if (gap === "scam_insufficient") equal(verdict.scam?.status, "insufficient", gap);
-        else if (gap === "partial_decode") equal(summary.partial, true, gap);
+        if (gap === "bundle_unavailable" || gap === "data_missing") {
+          equal(verdict.scam?.status, "insufficient", gap);
+          check(verdict.scam.reasons.includes(gap), "show the actual cause of incomplete scam coverage");
+          equal(verdict.scam.pinned?.bundleSequence, gap === "data_missing" ? "1" : undefined,
+            "distinguish a checked bundle with missing data from an unavailable bundle");
+        } else if (gap === "partial_decode") equal(summary.partial, true, gap);
         else equal(summary.policyUnmatched, true, gap);
         choices++;
         return choice;
@@ -91,7 +98,10 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
   let activeScamBundle = giwa.bundle;
   core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
     enforcement: settings.enforcement, scam: giwa.config, ports: {
-      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => activeScamBundle },
+      policy: { fetch: (options) => policy.fetch(options), async fetchScam() {
+        if (!activeScamBundle) throw new Error("Scam bundle source unavailable");
+        return activeScamBundle;
+      } },
       fact: { async fetch(calls, context) {
         giwaFactFetches++;
         return facts.fetch(calls, context);
@@ -184,10 +194,10 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
       [["r1", "fired", 2, 10_000]], "two reserve changes must fire the signed rule");
     await passed("recorded GIWA raw swap + synthetic RPC executes the packaged real algorithm and fires r1");
     const context = { request: giwa.request, account: giwa.request.from, chainId: giwa.request.chainId };
-    for (const change of ["empty block", "signed bundle", "new Sync"]) {
+    for (const change of ["empty block", "signed bundle", "source outage", "new Sync"]) {
       let prompts = 0;
       const forwarded = [];
-      const shownSequence = change === "new Sync" ? "2" : "1";
+      const shownSequence = change === "empty block" || change === "signed bundle" ? "1" : "2";
       const flow = await mediateWalletTransaction({
         core, readCurrent: () => context, signal: AbortSignal.timeout(10_000),
         async confirm({ result }) {
@@ -203,7 +213,8 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
           equal(shown.rules[0].evidence.events, target.rules[0].evidence.events, "same two risk events at either height");
           if (change === "signed bundle") {
             activeScamBundle = giwa.replacement;
-            await core.refreshScam();
+          } else if (change === "source outage") {
+            activeScamBundle = undefined;
           } else if (change === "new Sync") {
             raw.advanceBlock(1_300);
             // The bundle requires two later blocks before the Sync can be observed.
@@ -220,6 +231,9 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
       if (change === "signed bundle") {
         equal([flow.status, forwarded.length], ["review_again", 0], "new signed scam bundle needs a new approval");
         equal(flow.verdict.scam.pinned.bundleSequence, "2", "recheck used replacement signed bundle");
+      } else if (change === "source outage") {
+        equal([flow.status, forwarded.length], ["unavailable", 0], "refresh failure must withhold the wallet call");
+        activeScamBundle = giwa.replacement;
       } else if (change === "new Sync") {
         equal([flow.status, forwarded.length], ["review_again", 0], "a new risk event needs a new approval");
         equal(flow.verdict.scam.pinned.bundleSequence, shownSequence, "risk changed within the same signed bundle");
@@ -240,7 +254,18 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
       policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => { throw new Error("Bundle unavailable"); } },
       fact: facts,
     } });
-  try { await verifyCoverageChoice(core, giwa.request, "scam_insufficient"); }
+  try { await verifyCoverageChoice(core, giwa.request, "bundle_unavailable"); }
+  finally { core.dispose(); }
+
+  core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
+    enforcement: settings.enforcement, scam: giwa.config, ports: {
+      policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => giwa.bundle },
+      fact: { async fetch(calls, context) {
+        if (calls.some(call => call.method === "scam.pool_history")) throw new Error("Pool history unavailable");
+        return facts.fetch(calls, context);
+      } },
+    } });
+  try { await verifyCoverageChoice(core, giwa.request, "data_missing", [approvedCoverage]); }
   finally { core.dispose(); }
 
   await control("reset", { policy: "optional" });

@@ -1,4 +1,4 @@
-import { createCore } from "@dambi/core";
+import { CoreError, createCore } from "@dambi/core";
 import { decoderSnapshot } from "@dambi/core/decoders";
 import { createEvmFactProvider, createPolicyApiSource } from "@dambi/core/adapters";
 
@@ -198,6 +198,20 @@ export async function mediateWalletTransaction({ core, readCurrent, confirm, for
     if (!same(current)) return changed(current);
     try { await core.refreshPolicies({ signal }); }
     catch { return signal.aborted ? stopped() : { status: "unavailable" }; }
+    const scam = result.scam;
+    const disabledByUser = scam?.status === "disabled" && scam.reasons.includes("user_disabled");
+    if (scam && scam.status !== "not_configured" && !disabledByUser) {
+      try { await core.refreshScam({ signal }); }
+      catch (error) {
+        if (signal.aborted) return stopped();
+        // Only a host-approved, already disclosed missing bundle may stay missing.
+        // A failed refresh of a previously installed bundle cannot authorize forwarding.
+        const alreadyMissing = !scam.pinned && scam.status === "insufficient" && scam.reasons.includes("bundle_unavailable");
+        if (!alreadyMissing || !(error instanceof CoreError) || error.code !== "SCAM_FETCH_FAILED") {
+          return { status: "unavailable" };
+        }
+      }
+    }
     const fresh = await core.check(first.request, { signal });
     if (signal.aborted) return stopped();
     if (disposition(fresh) === "stop") return { status: "blocked", verdict: fresh };
