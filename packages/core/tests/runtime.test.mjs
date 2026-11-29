@@ -381,9 +381,134 @@ test("built Core loads its own WASM and agrees with Native on a decoded approve"
   }
 });
 
+test("packaged WASM inline and detached constructors share validation and lifecycle", async (t) => {
+  const { loadWasm } = await import("../dist/runtime/wasm-loader.js");
+  const { invoke, nativeError, release } = await import("../dist/runtime/bridge.js");
+  const { WasmCore } = await loadWasm();
+  const inline = localConfig();
+  const detached = structuredClone(inline);
+  detached.decoderSnapshot.artifact = "";
+  const policy = JSON.stringify(initialPolicy);
+  const open = (config = detached, raw = artifact, now = NOW, bundle = policy) =>
+    WasmCore.with_decoder_snapshot(JSON.stringify(config), bundle, raw, now);
+  const rejects = (operation, expected) => assert.throws(() => {
+    const unexpected = operation();
+    release(unexpected);
+  }, (error) => nativeError(error).code === expected);
+
+  const legacy = new WasmCore(JSON.stringify(inline), policy, NOW);
+  t.after(() => release(legacy));
+  const separate = open();
+  t.after(() => release(separate));
+  const publicCore = await createCore(harness().config);
+  t.after(() => publicCore.dispose());
+  const req = request();
+  const publicPlan = await publicCore.plan(req);
+  const publicVerdict = publicCore.evaluate(publicPlan, emptyFacts(publicPlan));
+  assert.equal(publicVerdict.decision, "allow");
+  assert.equal(publicVerdict.source, "evaluated");
+  for (const core of [legacy, separate]) {
+    const plan = invoke(() => core.plan(JSON.stringify(req), NOW));
+    assert.deepEqual(withoutCallIds(plan), withoutCallIds(publicPlan));
+    assert.equal(plan.expiresAt, publicPlan.expiresAt);
+    const facts = JSON.stringify(emptyFacts(plan));
+    assert.deepEqual(invoke(() => core.evaluate(plan.planId, facts, NOW)), publicVerdict);
+    assert.throws(() => invoke(() => core.evaluate(plan.planId, facts, NOW)), code("PLAN_CONSUMED"));
+    const ticket = invoke(() => core.begin_refresh());
+    invoke(() => core.cancel_refresh(ticket));
+    assert.throws(() => invoke(() => core.commit_refresh(ticket, policy, NOW)), code("ABORTED"));
+    core.dispose();
+    assert.throws(() => invoke(() => core.plan(JSON.stringify(req), NOW)), code("DISPOSED"));
+  }
+
+  // Whitespace is semantically harmless JSON but changes the full SHA pin.
+  // No normalization, inline fallback or truncated digest may accept it.
+  rejects(() => open(detached, `${artifact} `), "DECODER_INTEGRITY_MISMATCH");
+  const small = structuredClone(detached);
+  small.limits.maxDecoderBytes = Buffer.byteLength(artifact, "utf8") - 1;
+  rejects(() => open(small), "LIMIT_EXCEEDED");
+  for (const conflict of [artifact, " ", "{} "]) {
+    const config = structuredClone(detached);
+    config.decoderSnapshot.artifact = conflict;
+    rejects(() => open(config), "INVALID_CONFIG");
+  }
+  for (const now of [NaN, Infinity, -1, NOW + 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    rejects(() => open(detached, artifact, now), "INVALID_CONFIG");
+  }
+  for (const mutate of [
+    (config) => { delete config.decoderSnapshot.artifact; },
+    (config) => { config.decoderSnapshot.artifact = null; },
+    (config) => { delete config.decoderSnapshot.expectedDigest; },
+    (config) => { config.limits.maxDecoderBytes = 0; },
+    (config) => { delete config.limits.maxDecoderBytes; },
+    (config) => { config.decoderSnapshot.extra = true; },
+  ]) {
+    const config = structuredClone(detached);
+    mutate(config);
+    rejects(() => open(config), "INVALID_CONFIG");
+  }
+  const duplicate = JSON.stringify(detached).replace('"artifact":""', '"artifact":"","artifact":""');
+  rejects(() => WasmCore.with_decoder_snapshot(duplicate, policy, artifact, NOW), "INVALID_CONFIG");
+
+  // Malformed pins and empty/invalid artifacts must fail on both ABIs with the
+  // same native error, without assuming which store validation runs first.
+  for (const [raw, pin] of [["", expectedDigest], ["{", expectedDigest], [artifact, "bad-pin"],
+    [artifact, `0x${"0".repeat(64)}`]]) {
+    const config = structuredClone(inline);
+    config.decoderSnapshot = { artifact: raw, expectedDigest: pin };
+    let legacyCode;
+    assert.throws(() => {
+      const unexpected = new WasmCore(JSON.stringify(config), policy, NOW);
+      release(unexpected);
+    }, (error) => {
+      legacyCode = nativeError(error).code;
+      return legacyCode !== "ENGINE_ERROR";
+    });
+    config.decoderSnapshot.artifact = "";
+    rejects(() => open(config, raw), legacyCode);
+  }
+  rejects(() => open(detached, artifact, NOW, JSON.stringify({
+    ...initialPolicy, payload: `${initialPolicy.payload} `,
+  })), "INVALID_SIGNATURE");
+});
+
+test("public initialization captures detached decoder data without invoking accessors", async (t) => {
+  let reads = 0;
+  const hostile = harness();
+  Object.defineProperty(hostile.config.decoderSnapshot, "artifact", {
+    enumerable: true, get() { reads++; return artifact; },
+  });
+  await assert.rejects(createCore(hostile.config), code("INVALID_CONFIG"));
+  assert.equal(reads, 0);
+  for (const invalid of ["\ud800", "\udc00"]) {
+    const setup = harness();
+    setup.config.decoderSnapshot.artifact = invalid;
+    await assert.rejects(createCore(setup.config), code("INVALID_DECODER_SNAPSHOT"));
+  }
+  const changed = harness();
+  changed.config.decoderSnapshot.artifact += " ";
+  await assert.rejects(createCore(changed.config), code("DECODER_INTEGRITY_MISMATCH"));
+
+  const setup = harness();
+  const started = deferred();
+  const response = deferred();
+  setup.setFetcher(() => { started.resolve(); return response.promise; });
+  const pending = createCore(setup.config);
+  await started.promise;
+  setup.config.decoderSnapshot.artifact = "{}";
+  setup.config.decoderSnapshot.expectedDigest = `0x${"0".repeat(64)}`;
+  response.resolve(initialPolicy);
+  const core = await pending;
+  t.after(() => core.dispose());
+  const plan = await core.plan(request());
+  assert.equal(core.evaluate(plan, emptyFacts(plan)).decision, "allow");
+});
+
 test("packaged decoder snapshot installs and routes Registry tokens", async (t) => {
   const { decoderSnapshot, decoderSnapshotInfo } = await import("@dambi/core/decoders");
   const setup = harness();
+  setup.config.decoderSnapshot = { ...decoderSnapshot, artifact: "\ud800" };
+  await assert.rejects(createCore(setup.config), code("INVALID_DECODER_SNAPSHOT"));
   setup.config.decoderSnapshot = decoderSnapshot;
   setup.config.limits.maxDecoderBytes = decoderSnapshotInfo.bytes - 1;
   await assert.rejects(createCore(setup.config), code("LIMIT_EXCEEDED"));
