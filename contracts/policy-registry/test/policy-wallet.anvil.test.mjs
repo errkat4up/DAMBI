@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, get as httpGet } from "node:http";
 import { Socket } from "node:net";
 import { createRequire } from "node:module";
@@ -14,6 +14,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // Build the Foundry contract and @dambi/core first. Run with DAMBI_TEST_RPC_URL pointing
 // at a dedicated loopback Anvil (31337). DAMBI_TEST_CORE_TARBALL selects an exact CI
 // package; otherwise pack the compiled workspace once. No registry download is needed.
+// Optional DAMBI_TEST_CORE_TARBALL_SHA256 requires an explicit tarball and verifies
+// its exact bytes before installation (64 lowercase hex characters, no prefix).
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const registryRequire = createRequire(new URL("../../../registryV2/package.json", import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -23,21 +25,34 @@ async function installWallet(t) {
   const dir = await mkdtemp(join(tmpdir(), "policy-wallet-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   let tarball = process.env.DAMBI_TEST_CORE_TARBALL;
+  const expectedSha256 = process.env.DAMBI_TEST_CORE_TARBALL_SHA256;
+  if (expectedSha256 !== undefined) {
+    assert.ok(tarball, "DAMBI_TEST_CORE_TARBALL_SHA256 requires explicit DAMBI_TEST_CORE_TARBALL");
+    assert.ok(expectedSha256.length === 64 && /^[0-9a-f]{64}$/.test(expectedSha256),
+      "DAMBI_TEST_CORE_TARBALL_SHA256 must be exactly 64 lowercase hex characters");
+  }
   if (!tarball) {
     const [packed] = JSON.parse(command("npm", ["pack", "--json", "--offline", "--ignore-scripts",
       "--pack-destination", dir], join(root, "packages/core")));
     tarball = join(dir, packed.filename);
   }
   const bytes = await readFile(tarball);
+  const actualSha256 = sha256(bytes);
+  if (expectedSha256 !== undefined) {
+    assert.equal(actualSha256, expectedSha256,
+      "DAMBI_TEST_CORE_TARBALL_SHA256 does not match the supplied tarball bytes");
+  }
   await writeFile(join(dir, "package.json"), JSON.stringify({ private: true, type: "module" }));
   command("npm", ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
     "--package-lock=false", resolve(tarball)], dir);
   // This module resolves the same public exports that a third-party wallet imports.
+  await copyFile(join(root, "examples/sdk-adapters/client.mjs"), join(dir, "client.mjs"));
   const entry = join(dir, "consumer.mjs");
   await writeFile(entry, 'export { createCore, CoreError } from "@dambi/core";\n'
     + 'export { decoderSnapshot, decoderSnapshotInfo } from "@dambi/core/decoders";\n'
-    + 'export { createOnchainPolicySource } from "@dambi/core/adapters";\n');
-  t.diagnostic(JSON.stringify({ tarballSha256: sha256(bytes), packageSource:
+    + 'export { createOnchainPolicySource } from "@dambi/core/adapters";\n'
+    + 'export { mediateWalletTransaction } from "./client.mjs";\n');
+  t.diagnostic(JSON.stringify({ tarballSha256: actualSha256, packageSource:
     process.env.DAMBI_TEST_CORE_TARBALL ? "supplied" : "workspace-pack" }));
   return () => import(pathToFileURL(entry).href);
 }
@@ -245,14 +260,14 @@ test("installed wallet observes published, replaced and revoked policy on a real
     maxBlockAgeMs: 120_000, maxResponseBytes: 2_000_000, refreshIntervalMs: 5000,
   }));
   await verifyDeniedDestinations(t, guard, walletCall, makeSource);
-  const openWallet = (source = makeSource()) => walletCall(() => sdk.createCore({
+  const openWallet = (source = makeSource(), enforcement = "enforcing") => walletCall(() => sdk.createCore({
     decoderSnapshot: sdk.decoderSnapshot,
     trust: { env: "staging", profile: "default", registry: registryTrust,
       keys: [{ keyId, role: "policy", publicKeySpkiBase64 }] },
     limits: { allowedClockSkewMs: 1000, maxPolicyBytes: 1_000_000, maxDecoderBytes: sdk.decoderSnapshotInfo.bytes,
       maxRequestBytes: 100_000, maxFactBytes: 100_000, maxPlanCalls: 32,
       planTtlMs: 600_000, maxPendingPlans: 8, maxFactAgeMs: 30_000, factTimeoutMs: 1000, policyTimeoutMs: 5000 },
-    enforcement: "enforcing", clock,
+    enforcement, clock,
     ports: { policy: source, fact: { async fetch() { assert.fail("burn transfer requires no Facts"); } } },
   }));
   const request = { kind: "transaction", chainId: "eip155:1", from: "0x" + "00".repeat(18) + "aaaa",
@@ -291,10 +306,80 @@ test("installed wallet observes published, replaced and revoked policy on a real
   const wallet = await openWallet(source);
   t.after(() => walletCall(() => wallet.dispose()));
   await deny(wallet, 1);
+  const advisory = await openWallet(makeSource(), "advisory");
+  t.after(() => walletCall(() => advisory.dispose()));
+  const transfer = { ...request, data: "0xa9059cbb" + "beef".padStart(64, "0") + "1".padStart(64, "0") };
+  const unlimited = { ...request, data: "0x095ea7b3" + "beef".padStart(64, "0") + "f".repeat(64) };
+  function beginMediation(core, req) {
+    const context = { request: structuredClone(req), account: req.from, chainId: req.chainId };
+    const calls = [];
+    const abort = new AbortController();
+    let choose, onConfirm;
+    const choice = new Promise(resolve => { choose = resolve; });
+    const shown = new Promise(resolve => { onConfirm = resolve; });
+    const result = walletCall(() => sdk.mediateWalletTransaction({ core, readCurrent: () => context, signal: abort.signal,
+      async confirm(info) { onConfirm(info); return choice; },
+      async forward(value) { calls.push(structuredClone(value)); return "mock-wallet"; },
+    }));
+    // A non-warning with no dialog should fail the pending assertion immediately.
+    const pending = () => Promise.race([shown, result.then(value => {
+      throw Error("Expected pending confirmation; got " + value.status);
+    })]);
+    return { context, calls, abort, choose, pending, result };
+  }
+  async function assertMediation(scenario, flow, expected, calls) {
+    const value = await flow.result;
+    assert.equal(value.status, expected, scenario);
+    assert.equal(flow.calls.length, calls, scenario);
+    t.diagnostic(JSON.stringify({ scenario, status: value.status, downstream: calls }));
+    return value;
+  }
+  const permitted = beginMediation(wallet, transfer);
+  await assertMediation("allow", permitted, "forwarded", 1);
+  assert.deepEqual(permitted.calls, [transfer]);
+  await assertMediation("policy deny", beginMediation(wallet, request), "blocked", 0);
+  const approved = beginMediation(advisory, unlimited);
+  await approved.pending();
+  assert.equal(approved.calls.length, 0);
+  const readsBeforeContinue = proxy.count();
+  approved.choose(true);
+  await assertMediation("warn continue", approved, "forwarded", 1);
+  assert.deepEqual(approved.calls, [unlimited]);
+  assert.ok(proxy.count() > readsBeforeContinue, "approval revalidates the active onchain policy");
+  const cancelled = beginMediation(advisory, unlimited);
+  await cancelled.pending();
+  cancelled.choose(false);
+  await assertMediation("warn cancel", cancelled, "cancelled", 0);
+  const replacedInput = beginMediation(advisory, unlimited);
+  await replacedInput.pending();
+  replacedInput.context.request = structuredClone(transfer);
+  replacedInput.choose(true);
+  const rechecked = await assertMediation("edited draft", replacedInput, "request_changed", 0);
+  assert.equal(rechecked.verdict.source, "evaluated");
+  assert.equal(rechecked.verdict.decision, "allow");
+  for (const [field, val] of [["account", "0x" + "bc".repeat(20)], ["chainId", "eip155:10"]]) {
+    const drift = beginMediation(advisory, unlimited);
+    await drift.pending();
+    drift.context[field] = val;
+    drift.choose(true);
+    await assertMediation("selected wallet " + field + " changed", drift, "context_changed", 0);
+  }
+  const expired = beginMediation(advisory, unlimited);
+  await expired.pending();
+  setTimeout(() => expired.abort.abort(new DOMException("expired", "TimeoutError")), 2);
+  await assertMediation("deadline", expired, "expired", 0);
+  expired.choose(true);
+  await Promise.resolve();
+  assert.equal(expired.calls.length, 0, "late selection cannot forward an expired request");
+  const replacementPending = beginMediation(advisory, unlimited);
+  assert.equal((await replacementPending.pending()).result.version, "1");
   const v1Plan = await walletCall(() => wallet.plan(request));
 
   const signedV2 = await publish();
   await sameBytes(source, signedV2, 2);
+  replacementPending.choose(true);
+  const revised = await assertMediation("policy replaced during approval", replacementPending, "review_again", 0);
+  assert.equal(revised.verdict.metadata.policyVersion, "2");
   await walletCall(() => wallet.refreshPolicies());
   rejectedPlan(wallet, v1Plan);
   await deny(wallet, 2);
@@ -322,8 +407,14 @@ test("installed wallet observes published, replaced and revoked policy on a real
   await deny(wallet, 2);
   const fresh = await openWallet();
   try { await deny(fresh, 2); } finally { walletCall(() => fresh.dispose()); }
+  await walletCall(() => advisory.refreshPolicies());
+  const revocationPending = beginMediation(advisory, unlimited);
+  assert.equal((await revocationPending.pending()).result.version, "2");
   const beforeRevocation = await walletCall(() => wallet.plan(request));
   await send(command("cast", ["calldata", "revoke(bytes32,uint256)", publisher.scopeId(config), "2"]), registry);
+  revocationPending.choose(true);
+  const revoked = await assertMediation("policy revoked during approval", revocationPending, "blocked", 0);
+  assert.equal(revoked.verdict.decision, "deny");
   await walletCall(() => wallet.refreshPolicies());
   rejectedPlan(wallet, beforeRevocation);
   await assert.rejects(walletCall(() => wallet.plan(request)), code("POLICY_EXPIRED"));
