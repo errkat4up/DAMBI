@@ -591,6 +591,117 @@ paths:
               schema: { type: object }
         "404": { description: Version not found }
 
+  /market/onchain/queue:
+    post:
+      tags: [market]
+      summary: Read administrator-approved work for a registry target
+      description: The operator reads a page of up to 100 items and continues using nextCursor. Each dispatch rechecks version and content.
+      parameters:
+        - { name: X-Registry-Operator-Token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chainId, registry, env]
+              properties:
+                chainId: { type: integer, enum: [31337, 91342] }
+                registry: { type: string }
+                env: { type: string, enum: [staging] }
+                cursor: { type: string }
+      responses:
+        "200":
+          description: Approved or in-progress versions for this target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [listingId, version, contentDigest, state]
+                      properties:
+                        listingId: { type: string, format: uuid }
+                        version: { type: string }
+                        contentDigest: { type: string }
+                        state: { type: string, enum: [approved, claimed] }
+                  nextCursor: { type: string, nullable: true }
+        "401": { description: Missing or invalid access token }
+        "403": { description: Administrator and operator credentials required }
+        "422": { description: Invalid target or cursor }
+
+  /market/listings/id/{id}/versions/{ver}/onchain/{operation}:
+    post:
+      tags: [market]
+      summary: Review, authorize or record a publication for one Hub version
+      description: |
+        Every operation requires a market administrator's access token. Publisher tiers confer no release permission.
+        The target uses staging and a dedicated hub-{listing UUID} profile. Preview returns the exact UTF-8 contentJson whose SHA-256 is contentDigest.
+        Approve requires that digest. Approved reads the existing authorization. Claim binds the authorized content to an operator dispatch.
+        Finalize records the verified canonical receipt. Fail releases a claim after the operator verifies a canonical failed receipt.
+        Claim, finalize and fail additionally require the trusted operator header. None of these HTTP calls sends a transaction.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: ver, in: path, required: true, schema: { type: string } }
+        - { name: operation, in: path, required: true, schema: { type: string, enum: [preview, approve, approved, claim, finalize, fail] } }
+        - { name: X-Registry-Operator-Token, in: header, schema: { type: string }, description: Required for operator actions }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [chainId, registry, env]
+              properties:
+                chainId: { type: integer, enum: [31337, 91342] }
+                registry: { type: string, pattern: "^0x[0-9a-fA-F]{40}$" }
+                env: { type: string, enum: [staging] }
+                contentDigest: { type: string, description: Required for approve and operator actions }
+                dispatchId: { type: string, format: uuid, description: Required for operator actions }
+                sequence: { type: integer, minimum: 1, description: Required for operator actions }
+                intentDigest: { type: string, description: Signed payload digest required for operator actions }
+                transactionHash: { type: string, description: Required for finalize and fail }
+                blockNumber: { type: integer, description: Canonical inclusion height required for finalize and fail }
+                blockHash: { type: string, description: Canonical inclusion hash required for finalize and fail }
+      responses:
+        "200":
+          description: Exact reviewed content, target and publication state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listingId, version, profile, env, chainId, registry, contentDigest, contentJson, state]
+                properties:
+                  state: { type: string, enum: [pending, approved, claimed, finalized] }
+                  listingId: { type: string, format: uuid }
+                  version: { type: string }
+                  profile: { type: string }
+                  env: { type: string }
+                  chainId: { type: integer }
+                  registry: { type: string }
+                  contentDigest: { type: string }
+                  contentJson: { type: string }
+                  previousPublication: { type: object, description: Previous distinct finalized version and contentJson returned on preview }
+                  approvedBy: { type: string }
+                  approvedAt: { type: integer }
+                  dispatchId: { type: string, format: uuid }
+                  dispatchGranted: { type: boolean, description: Only the first granted claim may invoke the wallet }
+                  sequence: { type: integer }
+                  intentDigest: { type: string }
+                  transactionHash: { type: string }
+                  blockNumber: { type: integer }
+                  blockHash: { type: string }
+        "401": { description: Missing or invalid access token }
+        "403": { description: Administrator or operator authorization required }
+        "404": { description: Listing version does not exist }
+        "409": { description: "Approval missing or version, content, dispatch or chain evidence conflicts" }
+        "422": { description: Invalid registry target or unsupported policy content }
+
   /market/listings/id/{id}/install:
     post:
       tags: [market]

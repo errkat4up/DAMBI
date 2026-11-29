@@ -1,4 +1,23 @@
 {
+  "onchain": {
+    "changed": "변경된 정책",
+    "same": "원문과 순서 동일",
+    "title": "온체인 게시 승인",
+    "slug": "정책·세트의 마켓 슬러그",
+    "preview": "현재 버전 검토",
+    "loading": "버전 확인 중…",
+    "current": "승인할 정책 원문",
+    "previous": "이전 온체인 버전 {{version}} 원문",
+    "approve": "이 버전의 온체인 게시 승인",
+    "refresh": "다시 조회",
+    "transaction": "트랜잭션",
+    "status": {
+      "pending": "관리자 승인 대기",
+      "approved": "승인됨 · 발행 대기",
+      "claimed": "발행 처리 중",
+      "finalized": "온체인 확정"
+    }
+  },
   "page": {
     "allListings": "전체 목록",
     "marketHome": "마켓 홈"

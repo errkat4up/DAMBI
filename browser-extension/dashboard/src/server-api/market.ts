@@ -573,3 +573,51 @@ export function formatYmd(unixSeconds: number): string {
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
+
+/** The dashboard approves releases for the existing GIWA testnet registry. */
+export const hubRegistryTarget = {
+  chainId: 91342,
+  env: "staging",
+  registry: "0x5a1bbdbbb93260f5a9d2db4043b8f120664620a7",
+} as const;
+
+export interface HubReleaseReview {
+  listingId: string;
+  version: string;
+  profile: string;
+  chainId: number;
+  registry: string;
+  env: string;
+  state: "pending" | "approved" | "claimed" | "finalized";
+  contentJson: string;
+  contentDigest: string;
+  previousPublication?: { version: string; contentJson: string };
+  transactionHash?: string;
+}
+
+export async function previewHubRelease(slug: string): Promise<HubReleaseReview> {
+  const listing = await getListing(slug);
+  if (!listing.current_version) throw new Error("Missing current listing version");
+  return hubReleaseAction(listing.id, listing.current_version, "preview");
+}
+
+export async function approveHubRelease(review: HubReleaseReview): Promise<HubReleaseReview> {
+  return hubReleaseAction(review.listingId, review.version, "approve", review.contentDigest);
+}
+
+async function hubReleaseAction(id: string, version: string, action: "preview" | "approve", contentDigest?: string) {
+  const base = `/market/listings/id/${pathSegment(id, "listing id")}/versions/${pathSegment(version, "listing version")}/onchain`;
+  const release = await request<HubReleaseReview>(`${base}/${action}`, {
+    method: "POST", body: { ...hubRegistryTarget, contentDigest },
+  });
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(release.contentJson));
+  const displayedDigest = "0x" + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (release.contentDigest !== displayedDigest || release.listingId !== id
+      || release.version !== version || release.profile !== `hub-${id}`
+      || release.chainId !== hubRegistryTarget.chainId || release.env !== hubRegistryTarget.env
+      || release.registry.toLowerCase() !== hubRegistryTarget.registry
+      || (contentDigest !== undefined && release.contentDigest !== contentDigest)) {
+    throw new Error("Registry release does not match the requested listing and target");
+  }
+  return release;
+}

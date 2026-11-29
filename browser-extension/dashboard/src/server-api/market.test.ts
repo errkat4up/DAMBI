@@ -19,6 +19,22 @@ describe("dashboard marketplace API client", () => {
     });
   });
 
+  it("refuses a review digest that does not describe the content shown to the administrator", async () => {
+    const { webcrypto } = await import("node:crypto");
+    vi.stubGlobal("crypto", webcrypto);
+    const { previewHubRelease, hubRegistryTarget } = await import("./market");
+    const id = "9448dac2-55c9-4157-a111-0903fcd95862";
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ id, current_version: "1.0.0" }))
+      .mockResolvedValueOnce(Response.json({
+        ...hubRegistryTarget, listingId: id, version: "1.0.0", profile: `hub-${id}`,
+        state: "pending", contentJson: "[]", contentDigest: "0x" + "00".repeat(32),
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(previewHubRelease("demo")).rejects.toThrow(/does not match/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("encodes marketplace ids before constructing authenticated paths", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
