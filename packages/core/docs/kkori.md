@@ -187,6 +187,32 @@ or ambiguous broadcast is never automatically resubmitted.
 and nonce before advancing it. Coordinate other registry transactions from the
 same wallet with this nonce reservation; it cannot control an external signer.
 
+For a manually approved browser wallet, use the operator-only
+[`wallet-bridge.mjs`](../../../scripts/kkori/wallet-bridge.mjs):
+
+```js
+const bridge = await createWalletBridge({ attester, rpc, stateDir });
+// Open bridge.url locally in the browser containing the issuer's wallet.
+// The user connects the account, reviews the request and approves in the wallet.
+try {
+  await issueJob(jobId, {
+    store, backendBaseUrl, attester, expirationTimeSec, rpc, signer: bridge.signer,
+  });
+} finally {
+  await bridge.close();
+}
+```
+
+Use a new absolute `0700` state directory per request. The loopback URL contains
+a capability and must not be published or tunneled. The bridge supports only
+GIWA Sepolia schema registration and issuance with zero ETH value. For initial
+registration, pass its signer to `submitPrepared(prepareRegistration(attester), …)`
+with a durable `onState` callback. It persists the nonce before exposing the
+review, rechecks it when claimed, and verifies the returned transaction against
+RPC. Existing or interrupted requests require reconciliation, never automatic
+resubmission. Private RPC credentials stay on the host; wallet keys stay in the
+selected wallet. Use the lifecycle poller to check finality after submission.
+
 [`lifecycle.mjs`](../../../scripts/kkori/lifecycle.mjs) polls the actual submitted
 transaction, receipt, EAS event and attestation envelope before advancing the
 database state. It binds the issuer, nonce, payload, schema and UID and rechecks

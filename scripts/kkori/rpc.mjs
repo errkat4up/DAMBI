@@ -4,6 +4,7 @@ const READ_METHODS = new Set([
   "eth_chainId", "eth_getBlockByNumber", "eth_getBlockByHash", "eth_getLogs",
   "eth_getCode", "eth_getStorageAt", "eth_call", "eth_getTransactionReceipt",
   "eth_getTransactionCount", "eth_getTransactionByHash",
+  "eth_estimateGas", "eth_getBalance",
 ]);
 
 /** Read data, never source a shell file or return credentials in error messages. */

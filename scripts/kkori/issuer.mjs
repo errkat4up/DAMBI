@@ -79,11 +79,8 @@ export function prepareRevocation(uid, attester) {
     selector("revoke((bytes32,(bytes32,uint256)))") + encodeAbi(["bytes32", "bytes32", "uint256"], [schemaUid(), uid, 0]).slice(2), attester.toLowerCase());
 }
 
-/**
- * The host must persist every onState transition before this promise resolves.
- * A send error is ambiguous: never auto-retry a possibly broadcast transaction.
- */
-export async function submitPrepared(prepared, { rpc, signer, onState, now = Date.now }) {
+/** Decode the exact allowed ABI and own an immutable signing input snapshot. */
+export function validatePreparedTransaction(prepared) {
   // Snapshot validation and signing input together, before invoking host code.
   const tx = Object.freeze({ operation: prepared?.operation, chainId: prepared?.chainId,
     to: prepared?.to, data: prepared?.data, value: prepared?.value, from: prepared?.from });
@@ -115,6 +112,15 @@ export async function submitPrepared(prepared, { rpc, signer, onState, now = Dat
       && revocable === true && value === 0n && expires > 0n && expires * 1000n <= BigInt(Number.MAX_SAFE_INTEGER), "Invalid prepared attestation");
     expiry = Number(expires) * 1000;
   }
+  return Object.freeze({ tx, expirationTimeMs: expiry });
+}
+
+/**
+ * The host must persist every onState transition before this promise resolves.
+ * A send error is ambiguous: never auto-retry a possibly broadcast transaction.
+ */
+export async function submitPrepared(prepared, { rpc, signer, onState, now = Date.now }) {
+  const { tx, expirationTimeMs: expiry } = validatePreparedTransaction(prepared);
   requireValue(typeof rpc === "function" && typeof signer?.getAddress === "function"
     && typeof signer?.sendTransaction === "function" && typeof onState === "function" && typeof now === "function", "Invalid submission dependencies");
   const getAddress = signer.getAddress.bind(signer), send = signer.sendTransaction.bind(signer);

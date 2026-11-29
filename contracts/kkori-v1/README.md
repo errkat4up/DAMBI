@@ -2,7 +2,7 @@
 
 `schema.json`은 등록할 EAS 스키마 문자열·resolver·철회 가능 여부와 enum을 고정한다. `abi.json`은 이 기능이 사용하는 EAS/SchemaRegistry ABI다. `vector.json`은 TypeScript/Rust/발급 도구가 공유하는 정상 벡터다. payload/envelope ABI는 Foundry `cast abi-encode`, schema UID는 `cast keccak`, 네 가지 자료 해시는 Python `hashlib.sha256`으로 독립 대조했다.
 
-스키마 UID `0xb978c9949e1bf5931073a581b822aefd8dff50a0ec60190b7df1049afc9068af`는 zero resolver 및 `revocable=true`에 대한 **계산값**이다. 어느 네트워크에 등록되었다는 주장은 아니다. 실제 발급은 EAS `recipient=token`, 개별 `revocable=true`, 유한 `expirationTime`을 사용한다. `refUID`만으로 이전 증명이 철회되지 않는다.
+스키마 UID `0xb978c9949e1bf5931073a581b822aefd8dff50a0ec60190b7df1049afc9068af`는 zero resolver 및 `revocable=true`에 대한 고정 계산값이다. 네트워크 등록은 해당 체인의 등록 거래와 스키마 상태를 별도로 확인한다. 실제 발급은 EAS `recipient=token`, 개별 `revocable=true`, 유한 `expirationTime`을 사용한다. `refUID`만으로 이전 증명이 철회되지 않는다.
 
 ## 자료와 해시
 

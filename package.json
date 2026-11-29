@@ -8,7 +8,7 @@
     "kkori:preflight": "node scripts/kkori/preflight.mjs",
     "kkori:server": "node scripts/kkori/server.mjs",
     "kkori:watch": "node scripts/kkori/watch.mjs",
-    "kkori:test:tooling": "node --test scripts/kkori/rpc.test.mjs scripts/kkori/issuer.test.mjs scripts/kkori/backend-contract.test.mjs scripts/kkori/jobs.test.mjs scripts/kkori/lifecycle.test.mjs scripts/kkori/watch.test.mjs",
+    "kkori:test:tooling": "node --test scripts/kkori/rpc.test.mjs scripts/kkori/issuer.test.mjs scripts/kkori/backend-contract.test.mjs scripts/kkori/jobs.test.mjs scripts/kkori/lifecycle.test.mjs scripts/kkori/watch.test.mjs scripts/kkori/wallet-bridge.test.mjs",
     "server:local": "bash scripts/start-policy-server.sh local",
     "server:ext": "bash scripts/start-policy-server.sh ext",
     "core:typecheck": "yarn workspace @dambi/core typecheck",

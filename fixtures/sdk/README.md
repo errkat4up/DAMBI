@@ -579,6 +579,16 @@ Registry 의존성은 기존 Decoder 시험과 같다. 없을 때만 `npm ci --p
 
 Core/WASM 빌드·TypeScript·관련 Rust Clippy·diff 검사를 통과했다. 초기 runtime 시험의 생성 fixture 누락은 fixture/session runner 준비 후 관련 시험 재실행으로 해소했다. 비공개 Nodit 설정의 실제 HTTPS로 chain·EAS proxy/implementation·pool identity·Swap 조회를 확인했고, collector는 finalized `42591631–42591633` 3블록 저장→커서 재개(추가 0블록), 과거 reserve seed 조회를 확인했다. 이 좁은 구간의 Sync/Swap은 0개이므로 거래량 탐지의 실측 성능 증거로 사용하지 않는다. DB·Anvil 검증용 로컬 리소스는 정리했다. 실제 EAS 시험은 upstream 1.4.0 계약이며 GIWA beta 배포의 발급 수용시험을 대신하지 않는다.
 
-남은 문제: 실제 GIWA schema 등록·UID 발급/갱신/철회, 호스트 서명기와 운영 스케줄 연결, 제품 preset·freshness/만료 주기 보정, 장기 이력·지연 검증 및 공식 Dojang 연동. 전체 원격 CI와 운영 배포는 실행하지 않았다. 사용자가 지정한 공개 발행자와 unsigned 등록 요청은 `contracts/kkori-v1/`에 준비했으며, 비공개 설정값은 변경 파일에 포함되지 않는다. 푸시·GIWA 거래 전송은 하지 않았다.
+초기 커밋 시점의 남은 문제: 실제 GIWA schema 등록·UID 발급/갱신/철회, 호스트 서명기와 운영 스케줄 연결, 제품 preset·freshness/만료 주기 보정, 장기 이력·지연 검증 및 공식 Dojang 연동. 전체 원격 CI와 운영 배포는 실행하지 않았다. 사용자가 지정한 공개 발행자와 unsigned 등록 요청은 `contracts/kkori-v1/`에 준비했으며, 비공개 설정값은 변경 파일에 포함되지 않는다. 초기 커밋에서는 푸시·GIWA 거래 전송을 하지 않았다.
 
-후속 변경(`ac3cc24` 이후): 발급/철회 영수증과 EAS 상태 대조, finalized 전이, 공통 nonce 예약, v2 DB 업그레이드, quarantine 중 누락 hash·UID 복구, bounded watcher를 구현했다. 관련 JS **28/28**, 서버 기본 **6/6**, 실제 PostgreSQL **2/2**, 실제 EAS 기본 통합 **2/2** 및 EAS+Rust CLI+PostgreSQL 시나리오 **1/1**, CI·시험목록 도구 **9/9**를 통과했다(최종 실패·skip 0). Rust Clippy·형식·diff 검사도 통과했다. 실제 reorg/raw 거래 재실행, 전송 결과 불명→격리→hash 복구, 철회 직후 격리→최종 철회, 발급/철회 영수증 분리와 기존 DB migration 재실행을 확인했다. 임시 DB·Anvil·접속 파일은 정리했고, 변경 없는 SDK/WASM 전체 검증은 반복하지 않았다. 호스트의 실제 서명 연결·스케줄 설정과 GIWA 온체인 수용시험은 계속 남는다.
+후속 변경(`ac3cc24` 이후): 발급/철회 영수증과 EAS 상태 대조, finalized 전이, 공통 nonce 예약, v2 DB 업그레이드, quarantine 중 누락 hash·UID 복구, bounded watcher를 구현했다. 관련 JS **28/28**, 서버 기본 **6/6**, 실제 PostgreSQL **2/2**, 실제 EAS 기본 통합 **2/2** 및 EAS+Rust CLI+PostgreSQL 시나리오 **1/1**, CI·시험목록 도구 **9/9**를 통과했다(최종 실패·skip 0). Rust Clippy·형식·diff 검사도 통과했다. 실제 reorg/raw 거래 재실행, 전송 결과 불명→격리→hash 복구, 철회 직후 격리→최종 철회, 발급/철회 영수증 분리와 기존 DB migration 재실행을 확인했다. 임시 DB·Anvil·접속 파일은 정리했고, 변경 없는 SDK/WASM 전체 검증은 반복하지 않았다. 이 후속 커밋 시점에는 호스트의 실제 서명 연결·스케줄 설정과 GIWA 온체인 수용시험이 남았다.
+
+
+2026-11-29 K7 후속(`1a593fd` 이후): 한 요청만 처리하는 브라우저 지갑 브리지·한국어 검토 화면, nonce 영속 기록/재검사, 반환 거래 RPC 대조와 CI 연결을 구현했다. 브리지 **6/6**, 발급 도구 **9/9**, RPC **4/4**, CI·시험목록 **9/9** 통과(총 **28 통과 / 0 실패**). 실제 Chrome/Rabby에서 사용자가 두 거래를 직접 승인했다.
+
+- 스키마 등록: [거래](https://sepolia-explorer.giwa.io/tx/0xcdfe515f4dfa00d1cc740c440b07a5914b123273a13d6ffa3a1cf064520bac9f), 블록 `42595925`.
+- 첫 인증서 발급: [거래](https://sepolia-explorer.giwa.io/tx/0x9dbebf8d0166a3e2d4121d2e2ee15890d4767782f37d3d68543144bebaa25ce8), 블록 `42596199`, UID `0x7745df5cb728e09ff906829b24043b196b10b77bb25d8768507b525fd1981536`.
+- 17:56 KST, Nodit의 finalized `42596394`에서 등록 스키마 일치와 발급 DB 상태 `finalized`를 확인했다. SDK는 확정 전 `latest_unconfirmed`, 확정 후 **`verified`**를 반환했고 예상 UID·전체 payload가 일치했다. 공개 GIWA RPC도 같은 확정 블록·발급 블록 hash를 반환했다.
+- 실제 241블록·Sync/Swap 각 1건의 데모 정책(`kkori-giwa-sepolia-demo-v1`) 결과는 **WARN 2 / PASS 0 / UNKNOWN 0**, 만료 **2026-11-29 18:59 KST**다. 실거래 다음 0거래량 버킷의 하락이 겹친 두 lookback 슬롯에서 경고로 집계됐다. 운영 preset 보정 결과로 해석하지 않는다.
+
+사용자 승인한 임시 HTTPS로 evidence/raw를 제공하며 발급 전 원본 길이·SHA-256과 manifest 해시를 검증했다. SDK 검증은 온체인 상태와 manifest 범위이며 원본 분석 전체 재계산은 포함하지 않는다. 원본·서명 journal·SDK 결과·최종 DB 백업은 `~/.config/dambi/kkori-k7/`에 보존했다. 배포 pin은 공식 GIWA genesis 및 Explorer runtime과 대조했으나 implementation은 Explorer의 partial verification 상태여서 독립 재현 빌드 검증으로 주장하지 않는다. 남은 범위는 실제 갱신·철회 수용, 운영 preset·스케줄·정식 근거 호스팅 및 Dojang 연동이다. 비공개 접속값은 커밋에 포함하지 않았고 원격 푸시는 하지 않았다.

@@ -25,6 +25,8 @@ test("issuance nonce and reconciliation queries remain read-only and cannot redi
   } });
   assert.equal(await rpc("eth_getTransactionCount", ["0x1", "pending"]), "0x1");
   assert.equal(await rpc("eth_getTransactionByHash", ["0x1"]), "0x1");
+  assert.equal(await rpc("eth_estimateGas", [{ from: "0x1", value: "0x0" }]), "0x1");
+  assert.equal(await rpc("eth_getBalance", ["0x1", "latest"]), "0x1");
   await assert.rejects(rpc("eth_sendTransaction", [{}]), /not read-only/);
 });
 
