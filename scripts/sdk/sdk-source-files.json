@@ -45,16 +45,8 @@
     { "from": "packages/core/LICENSE" },
     { "from": "packages/core/NOTICE" },
     { "from": "packages/core/src" },
-    { "from": "packages/core/tests/consumer-types.ts" },
-    { "from": "packages/core/tests/runtime.test.mjs" },
-    { "from": "packages/core/tests/fixtures/universal-router.mjs" },
-    { "from": "packages/core/tests/fixtures/aave.mjs" },
-    { "from": "packages/core/tests/fixtures/pools.mjs" },
-    { "from": "packages/core/tests/check.test.mjs" },
     { "from": "examples/sdk-adapters/client.mjs" },
     { "from": "examples/sdk-adapters/check-timing.mjs" },
-    { "from": "packages/core/tests/scam-bundle.test.mjs" },
-    { "from": "packages/core/tests/adapters" },
     { "from": "crates/dambi-core/Cargo.toml" },
     { "from": "crates/dambi-core/src" },
     { "from": "crates/scam-filter/Cargo.toml" },
@@ -84,6 +76,11 @@
     { "from": "crates/asset-model/action/Cargo.toml" },
     { "from": "crates/asset-model/action/src" },
     { "from": "crates/asset-model/transition/Cargo.toml" },
-    { "from": "crates/asset-model/transition/src" }
+    { "from": "crates/asset-model/transition/src" },
+    { "from": "packages/core/tests" },
+    { "from": "scripts/sdk/test-suites.json" },
+    { "from": "scripts/sdk/run-tests.mjs" },
+    { "from": "scripts/sdk/build-scam-test-wasm.mjs" },
+    { "from": "packages/core/docs" }
   ]
 }

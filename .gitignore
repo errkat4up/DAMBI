@@ -125,6 +125,9 @@ AGENTS.md
 !docs/decisions/**
 # Published package changelog must ship with the package and the repo.
 !packages/core/CHANGELOG.md
+# SDK guides linked from the public package README.
+!packages/core/docs/
+!packages/core/docs/**
 
 # integration-tests is a LOCAL-ONLY crate (v3 decode harness + onboarding docs +
 # golden corpus + per-protocol e2e). No production logic — kept out of git by the

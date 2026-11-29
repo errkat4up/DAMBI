@@ -1,5 +1,5 @@
-import { AdapterError } from "./errors.js";
-import { decodeQuantity } from "./evm-rpc.js";
+import { AdapterError } from "../shared/errors.js";
+import { decodeQuantity } from "../evm/evm-rpc.js";
 
 // Raw RPC validation only. These helpers do not fetch data, infer missing
 // values, build snapshot grids, or decide whether an asset is risky.

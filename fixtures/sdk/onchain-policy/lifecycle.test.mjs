@@ -4,8 +4,8 @@ import { createOnchainPolicySource } from "../../../packages/core/dist/adapters/
 import { fakeRpc, NOW } from "./fake-rpc.mjs";
 import { loadIntegration, openSource, publish, assertEvaluated, assertPlanRejected } from "./fixtures.mjs";
 
-// The default pinned F5 base does not contain F1. This explicit integration
-// entry fails for missing inputs; it never skips or tests the legacy HTTP path.
+// Use the current built SDK by default. Optional external reproduction inputs
+// must be complete; never skip or substitute the policy HTTP path.
 const integration = await loadIntegration();
 const { createCore, CoreError, config, signed, input } = integration;
 const code = (expected) => (error) => error instanceof CoreError && error.code === expected;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createScamRpcSource } from "../../dist/adapters/scam-rpc.js";
+import { createScamRpcSource } from "../../dist/adapters/scam/scam-rpc.js";
 
 const POOL = `0x${"11".repeat(20)}`;
 const FACTORY = `0x${"22".repeat(20)}`;

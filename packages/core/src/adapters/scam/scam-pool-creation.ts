@@ -1,4 +1,4 @@
-import type { BlockReference, PoolAge, Subject, TokenProfile } from "../types/scam.js";
+import type { BlockReference, PoolAge, Subject, TokenProfile } from "../../types/scam.js";
 import { decodePairCreated } from "./scam-profile-codec.js";
 import { address, hash, type RpcLog } from "./scam-rpc-codec.js";
 

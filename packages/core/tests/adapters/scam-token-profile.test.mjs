@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createScamRpcSource } from "../../dist/adapters/scam-rpc.js";
-import { buildTokenProfile } from "../../dist/adapters/scam-token-profile.js";
-import { SCAM_DATA_BUILDER_VERSION } from "../../dist/adapters/scam-pool-history.js";
-import { ADMIN_EVENT_TOPICS, PAIR_CREATED_TOPIC } from "../../dist/adapters/scam-profile-codec.js";
+import { createScamRpcSource } from "../../dist/adapters/scam/scam-rpc.js";
+import { buildTokenProfile } from "../../dist/adapters/scam/scam-token-profile.js";
+import { SCAM_DATA_BUILDER_VERSION } from "../../dist/adapters/scam/scam-pool-history.js";
+import { ADMIN_EVENT_TOPICS, PAIR_CREATED_TOPIC } from "../../dist/adapters/scam/scam-profile-codec.js";
 
 // All HTTP responses are local fixtures. No live RPC or deployed capabilities
 // are inferred from the synthetic support declarations in these tests.

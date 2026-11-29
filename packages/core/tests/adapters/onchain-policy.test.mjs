@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { AdapterError, createOnchainPolicySource } from "@dambi/core/adapters";
-import { keccak256 } from "../../dist/adapters/onchain-policy.js";
+import { keccak256 } from "../../dist/adapters/policy/onchain-policy.js";
 import { fakeRpc, options, encodeRead, NOW, HASH, REGISTRY, SCOPE, SCOPE_CALLDATA, READ_CALLDATA } from "../../../../fixtures/sdk/onchain-policy/fake-rpc.mjs";
 
 const code = (expected) => (error) => error instanceof AdapterError && error.code === expected;

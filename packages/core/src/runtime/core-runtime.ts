@@ -69,7 +69,7 @@ function method(receiver: unknown, name: string, optional = false): ((...args: u
   throw new CoreError("INVALID_CONFIG", "A configured port or clock method is missing.");
 }
 
-function ownConfig(input: CoreConfig): OwnedConfig {
+export function ownConfig(input: CoreConfig): OwnedConfig {
   try {
     const source = record(input, "INVALID_CONFIG");
     const rawLimits = record(field(source, "limits", true, "INVALID_CONFIG"), "INVALID_CONFIG");
@@ -641,7 +641,7 @@ export async function initializeCore(input: CoreConfig, options?: CallOptions): 
   return (await initializeOwnedCore(config, options, loadWasm)).core;
 }
 
-async function initializeOwnedCore(
+export async function initializeOwnedCore(
   config: OwnedConfig,
   options: CallOptions | undefined,
   moduleSource: () => Promise<WasmModule>,
@@ -682,32 +682,4 @@ async function initializeOwnedCore(
     if (native) release(native);
     throw nativeError(error);
   }
-}
-
-/**
- * Non-public test harness. The explicit module must be a separately built real
- * WASM with scam-test-fixtures; standard binaries do not expose the installer.
- * Never exported by the package entry points or accepted by createCore config.
- */
-export async function initializeCoreForScamTest(
-  input: CoreConfig,
-  fixture: unknown,
-  module: WasmModule,
-): Promise<{ core: DambiCore; installFixture(nextFixture: unknown): void }> {
-  const config = ownConfig(input);
-  const { core, native } = await initializeOwnedCore(config, undefined, async () => module);
-  if (typeof native.install_scam_fixture !== "function") {
-    core.dispose();
-    throw new CoreError("NOT_IMPLEMENTED", "This WASM was not built with explicit scam test fixtures.");
-  }
-  const installFixture = (nextFixture: unknown): void => {
-    if (!config.scam || typeof native.install_scam_fixture !== "function") {
-      throw new CoreError("NOT_IMPLEMENTED", "This WASM was not built with explicit scam test fixtures.");
-    }
-    const copied = JSON.stringify(copyJson(nextFixture, "INVALID_CONFIG", config.scam.limits.maxBundleBytes));
-    invoke<unknown>(() => native.install_scam_fixture!(copied, config.now()));
-  };
-  try { if (config.scam) installFixture(fixture); }
-  catch (error) { core.dispose(); throw error; }
-  return { core, installFixture };
 }

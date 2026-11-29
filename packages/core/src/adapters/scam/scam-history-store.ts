@@ -1,4 +1,4 @@
-import { AdapterError } from "./errors.js";
+import { AdapterError } from "../shared/errors.js";
 import type { RpcBlock, RpcLog } from "./scam-rpc-codec.js";
 
 export interface ScamHistoryStoreOptions {

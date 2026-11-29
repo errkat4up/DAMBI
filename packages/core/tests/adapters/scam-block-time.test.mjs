@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createBlockTimeIndex } from "../../dist/adapters/scam-block-time.js";
+import { createBlockTimeIndex } from "../../dist/adapters/scam/scam-block-time.js";
 
 const hash = (number) => `0x${BigInt(number).toString(16).padStart(64, "0")}`;
 const header = (number, timestampMs) => ({

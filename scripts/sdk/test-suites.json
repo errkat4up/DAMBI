@@ -1,0 +1,40 @@
+{
+  "runtime": [
+    "packages/core/tests/check-timing.test.mjs",
+    "packages/core/tests/check.test.mjs",
+    "packages/core/tests/runtime-json.test.mjs",
+    "packages/core/tests/runtime.test.mjs",
+    "packages/core/tests/scam-bundle.test.mjs"
+  ],
+  "adapters": [
+    "packages/core/tests/adapters/evm-fact-probe.test.mjs",
+    "packages/core/tests/adapters/evm-rpc.test.mjs",
+    "packages/core/tests/adapters/fact-provider-core.test.mjs",
+    "packages/core/tests/adapters/fact-provider-lifecycle.test.mjs",
+    "packages/core/tests/adapters/fact-provider.test.mjs",
+    "packages/core/tests/adapters/onchain-policy-core.test.mjs",
+    "packages/core/tests/adapters/onchain-policy.test.mjs",
+    "packages/core/tests/adapters/policy-api-core.test.mjs",
+    "packages/core/tests/adapters/policy-api.test.mjs",
+    "packages/core/tests/adapters/scam-analysis-probe.test.mjs",
+    "packages/core/tests/adapters/scam-block-time.test.mjs",
+    "packages/core/tests/adapters/scam-bundle-api.test.mjs",
+    "packages/core/tests/adapters/scam-data-probe.test.mjs",
+    "packages/core/tests/adapters/scam-fact-provider.test.mjs",
+    "packages/core/tests/adapters/scam-history-store.test.mjs",
+    "packages/core/tests/adapters/scam-pool-creation.test.mjs",
+    "packages/core/tests/adapters/scam-pool-history.test.mjs",
+    "packages/core/tests/adapters/scam-profile-codec.test.mjs",
+    "packages/core/tests/adapters/scam-rpc-codec.test.mjs",
+    "packages/core/tests/adapters/scam-rpc.test.mjs",
+    "packages/core/tests/adapters/scam-sw-diagnostic.test.mjs",
+    "packages/core/tests/adapters/scam-token-profile.test.mjs"
+  ],
+  "wasm-fixtures": [
+    "packages/core/tests/scam.test.mjs"
+  ],
+  "anvil": [
+    "contracts/policy-registry/test/PolicyRegistry.anvil.test.mjs",
+    "contracts/policy-registry/test/policy-wallet.anvil.test.mjs"
+  ]
+}

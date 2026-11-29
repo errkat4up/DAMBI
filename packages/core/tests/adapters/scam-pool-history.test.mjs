@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createScamRpcSource } from "../../dist/adapters/scam-rpc.js";
-import { buildPoolHistory, SCAM_DATA_BUILDER_VERSION, V2_SYNC_TOPIC } from "../../dist/adapters/scam-pool-history.js";
+import { createScamRpcSource } from "../../dist/adapters/scam/scam-rpc.js";
+import { buildPoolHistory, SCAM_DATA_BUILDER_VERSION, V2_SYNC_TOPIC } from "../../dist/adapters/scam/scam-pool-history.js";
 
 // All RPC responses are local fixtures; these tests never contact a network.
 const POOL = `0x${"11".repeat(20)}`;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AdapterError } from "../../dist/adapters/errors.js";
+import { AdapterError } from "../../dist/adapters/shared/errors.js";
 import {
   RpcResponseError,
   balanceOfRequest,
@@ -11,7 +11,7 @@ import {
   parseEip155ChainId,
   readRpcResult,
   resolveBalanceCall,
-} from "../../dist/adapters/evm-rpc.js";
+} from "../../dist/adapters/evm/evm-rpc.js";
 
 const supportedChains = new Set(["eip155:1", "eip155:9007199254740993"]);
 const owner = "0x1111111111111111111111111111111111111111";

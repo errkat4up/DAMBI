@@ -33,7 +33,10 @@
     "decoder:test:multicall-call-array": "node --test fixtures/decoder-policy/multicall-call-array.test.mjs",
     "decoder:test:multicall-limits": "node --test fixtures/decoder-policy/multicall-limits.test.mjs",
     "decoder:test:handoff": "node --test fixtures/decoder-policy/handoff.test.mjs",
-    "decoder:build:handoff": "node fixtures/decoder-policy/build-handoff.mjs"
+    "decoder:build:handoff": "node fixtures/decoder-policy/build-handoff.mjs",
+    "core:test:inventory": "node scripts/sdk/run-tests.mjs --inventory",
+    "core:test:scam-fixtures": "yarn workspace @dambi/core test:scam-fixtures",
+    "core:test:anvil": "node scripts/sdk/run-tests.mjs anvil"
   },
   "workspaces": [
     "packages/*"

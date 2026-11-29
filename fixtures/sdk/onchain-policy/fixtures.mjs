@@ -3,25 +3,22 @@ import { createHash, sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { NOW, REGISTRY, encodeRead, options } from "./fake-rpc.mjs";
 
-// F1 is intentionally not copied into this F5 checkout. Injection is a real
-// installed SDK plus JSON source inputs, never a createCore wrapper/test stub.
-// Known lifecycle expectations are fixed below, not operator-selected outcomes.
-// Missing remaining wire/policy inputs are hard failures, never HTTP fallbacks.
+// By default, exercise the current workspace's real compiled SDK. An explicit
+// legacy F1/F5 reproduction must still provide all four original inputs.
 export async function loadIntegration() {
-  function required(name) {
-    const value = process.env[name];
-    assert.ok(value, `Missing ${name}; see packages/core/README.md, F1/F5 integration inputs`);
-    return value;
-  }
-  const f1Sha = required("DAMBI_F1_SHA");
-  const f5Sha = required("DAMBI_F5_SHA");
-  for (const sha of [f1Sha, f5Sha]) assert.match(sha, /^[0-9a-f]{40}$/);
-  const consumer = required("DAMBI_F1_CONSUMER");
-  const inputPath = required("DAMBI_F1_INPUT");
-  assert.ok(isAbsolute(consumer) && isAbsolute(inputPath), "Use explicit absolute local paths");
+  const names = ["DAMBI_F1_SHA", "DAMBI_F5_SHA", "DAMBI_F1_CONSUMER", "DAMBI_F1_INPUT"];
+  const external = names.some((name) => process.env[name] !== undefined);
+  if (external) for (const name of names) assert.ok(process.env[name], `Missing ${name} for external reproduction`);
+  const f1Sha = external ? process.env.DAMBI_F1_SHA : null;
+  const f5Sha = external ? process.env.DAMBI_F5_SHA : null;
+  if (external) for (const sha of [f1Sha, f5Sha]) assert.match(sha, /^[0-9a-f]{40}$/);
+  const consumer = external ? process.env.DAMBI_F1_CONSUMER
+    : fileURLToPath(new URL("../../../packages/core/", import.meta.url));
+  const inputPath = external ? process.env.DAMBI_F1_INPUT : undefined;
+  assert.ok(isAbsolute(consumer) && (!external || isAbsolute(inputPath)), "Use explicit absolute local paths");
   const require = createRequire(join(consumer, "package.json"));
   const packagePath = require.resolve("@dambi/core/package.json");
   const pkg = JSON.parse(await readFile(packagePath, "utf8"));
@@ -31,12 +28,11 @@ export async function loadIntegration() {
   const sdk = await import(new URL(entry, pathToFileURL(packagePath)).href);
   assert.equal(typeof sdk.createCore, "function");
   assert.equal(typeof sdk.CoreError, "function");
-  const supplied = JSON.parse(await readFile(inputPath, "utf8"));
+  const supplied = external ? JSON.parse(await readFile(inputPath, "utf8")) : await workspaceInputs();
   assert.ok(supplied && typeof supplied === "object" && !Array.isArray(supplied));
-  // Defaults describe the reviewed F1 public contract. Keep the independent
-  // package selection and input/source SHA binding mandatory. Existing complete
-  // input files remain usable; conflicting expectations fail rather than
-  // selecting a different assertion path.
+  // Assertions describe the same public lifecycle contract for both current
+  // workspace tests and optional historical reproductions. Supplied expectations
+  // cannot override the required invalidation behavior.
   const input = {
     limits: {},
     stateDeadlineMs: 20_000,
@@ -47,7 +43,7 @@ export async function loadIntegration() {
     ...supplied,
     trust: { env: "staging", profile: "default", ...supplied.trust },
   };
-  assert.equal(input.f1Sha, f1Sha, "Configuration/drafts must identify the same F1 contract");
+  if (external) assert.equal(input.f1Sha, f1Sha, "Configuration/drafts must identify the same F1 contract");
   assert.ok(input.registryRef && typeof input.registryRef === "object" && !Array.isArray(input.registryRef));
   assert.ok(input.trust && typeof input.trust === "object" && !Array.isArray(input.trust));
   assert.equal(input.trust.env, "staging");
@@ -112,8 +108,30 @@ export async function loadIntegration() {
     f1Sha, f5Sha, packageVersion: pkg.version, connection: "loopback-fake-rpc",
     registryChainId: 91342, registryAddress: REGISTRY, transactionChainId: 1,
     // Labels supplied by the operator, not Git/artifact provenance attestation.
-    provenanceSource: "operator-supplied",
+    provenanceSource: external ? "operator-supplied" : "workspace-build",
   } };
+}
+
+// Fixed loopback-only fixture. Product policies are copied before applying the
+// deny/allow test conditions; no deployed policy or trust setting is changed.
+async function workspaceInputs() {
+  const envelope = JSON.parse(await readFile(new URL(
+    "../../../crates/dambi-core/tests/fixtures/policy-bundle/day1.envelope.json", import.meta.url), "utf8"));
+  const draft = JSON.parse(envelope.payload);
+  const original = draft.policies.find((policy) => policy.id === "unlimited-approval-deny");
+  assert.ok(original);
+  const owner = "0x000000000000000000000000000000000000aaaa";
+  return {
+    registryRef: { chainId: 91342, registryAddress: REGISTRY },
+    trust: { registry: { chainId: 91342, registryAddress: REGISTRY, finality: "finalized", maxStateAgeMs: 20_000 } },
+    request: { kind: "transaction", chainId: "eip155:1", from: owner, to: REGISTRY, value: "0",
+      data: "0x095ea7b3" + owner.slice(2).padStart(64, "0") + "f".repeat(64) },
+    denyPolicyId: original.id,
+    denyDraft: { ...draft, policies: [{ ...original, policy:
+      `@id("${original.id}") @severity("deny") forbid(principal, action == Token::Action::"Erc20Approve", resource);` }] },
+    allowDraft: { ...draft, policies: [{ ...original, policy:
+      `@id("${original.id}") @severity("deny") forbid(principal, action == Token::Action::"Erc20Approve", resource) when { false };` }] },
+  };
 }
 
 // Only the actual F5 adapter is injected here, not a policy envelope port.

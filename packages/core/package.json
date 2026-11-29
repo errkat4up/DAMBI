@@ -38,6 +38,7 @@
   "files": [
     "dist",
     "README.md",
+    "docs",
     "CHANGELOG.md",
     "LICENSE",
     "NOTICE"
@@ -52,9 +53,10 @@
     "typecheck": "tsc -p tsconfig.json",
     "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/sdk/build-decoders.mjs && node ../../scripts/sdk/build-wasm.mjs",
     "test:types": "tsc -p tsconfig.consumer.json",
-    "test:runtime": "node ../../scripts/sdk/verify-decoder-generation.mjs && node --test tests/runtime.test.mjs tests/check.test.mjs",
-    "test:adapters": "node --test tests/adapters/policy-api.test.mjs tests/adapters/policy-api-core.test.mjs tests/adapters/evm-rpc.test.mjs tests/adapters/fact-provider.test.mjs tests/adapters/fact-provider-lifecycle.test.mjs tests/adapters/fact-provider-core.test.mjs tests/adapters/evm-fact-probe.test.mjs",
-    "pack:check": "npm pack --dry-run"
+    "test:runtime": "node ../../scripts/sdk/verify-decoder-generation.mjs && node ../../scripts/sdk/run-tests.mjs runtime",
+    "test:adapters": "node ../../scripts/sdk/run-tests.mjs adapters",
+    "pack:check": "npm pack --dry-run",
+    "test:scam-fixtures": "node ../../scripts/sdk/build-scam-test-wasm.mjs && node ../../scripts/sdk/run-tests.mjs wasm-fixtures"
   },
   "devDependencies": {
     "typescript": "5.7.3"

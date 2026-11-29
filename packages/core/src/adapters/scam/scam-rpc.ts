@@ -2,12 +2,13 @@
  * The scam provider shares one batch across history/profile and publishes its
  * result only after the selected verification mode's final checks pass.
  */
-import type { Clock } from "../ports/clock.js";
-import type { Address, FixedReference, HistoryVerification, StateBinding, Subject } from "../types/scam.js";
-import type { EvmRpcEndpoint } from "./fact-provider.js";
-import { AdapterError } from "./errors.js";
-import { decodeQuantity, readRpcResult, RpcResponseError } from "./evm-rpc.js";
-import { callSignal, fetchText } from "./http.js";
+import { createRpcPacing, retryAfterDelay } from "./rpc-pacing.js";
+import type { Clock } from "../../ports/clock.js";
+import type { Address, FixedReference, HistoryVerification, StateBinding, Subject } from "../../types/scam.js";
+import type { EvmRpcEndpoint } from "../evm/fact-provider.js";
+import { AdapterError } from "../shared/errors.js";
+import { decodeQuantity, readRpcResult, RpcResponseError } from "../evm/evm-rpc.js";
+import { callSignal, fetchText } from "../shared/http.js";
 import { createScamHistoryStore, type ScamHistoryEntry, type ScamHistoryStoreOptions } from "./scam-history-store.js";
 import {
   address, hash, quantity, decodeAddressWord, decodeBlock, decodeCode,
@@ -235,20 +236,6 @@ function diagnosticError(error: unknown, stage: ScamRpcDiagnostic["stage"],
   return failure;
 }
 
-/** Parse only a bounded 429 Retry-After header; never retain remote text. */
-function retryAfterDelay(value: string | null, wallNow: number): number | undefined {
-  if (value === null || value.length > 128) return undefined;
-  const trimmed = value.trim();
-  if (/^[0-9]+$/.test(trimmed)) {
-    // Very large valid delays still prohibit an early retry; the batch's own
-    // deadline ends its wait. No unbounded timer is created for this value.
-    return Math.min(Number(trimmed) * 1000, Number.MAX_SAFE_INTEGER);
-  }
-  if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/.test(trimmed)) return undefined;
-  const date = Date.parse(trimmed);
-  return Number.isFinite(date) ? Math.max(0, date - wallNow) : undefined;
-}
-
 function ownOptions(supplied: ScamRpcOptions) {
   try {
     const { chainId, endpoint, factories, quoteTokens, fetch: injected, clock } = supplied;
@@ -339,7 +326,7 @@ export function createScamRpcSource(options: ScamRpcOptions) {
   // One endpoint per source. Keep actual dispatch spacing/cooldown across
   // groups and fetches, but do not reserve future slots for waiting callers.
   // Monotonic scheduling is separate from the plan's wall-clock deadline.
-  let nextLaunchAt = 0, cooldownUntil = 0;
+  const pacing = createRpcPacing(config.limits.minRequestIntervalMs);
   return Object.freeze({
     async withBatch<T>(input: ScamRpcRequest, collect: (batch: ScamRpcBatch) => Promise<T>): Promise<{
       readonly value: T; readonly reference: FixedReference; readonly observedAt: number; readonly metrics: ScamRpcMetrics;
@@ -443,13 +430,13 @@ export function createScamRpcSource(options: ScamRpcOptions) {
             // after every wait, since another request may have received 429.
             for (;;) {
               check();
-              const waitMs = Math.max(nextLaunchAt, cooldownUntil) - performance.now();
+              const waitMs = pacing.waitMs();
               if (waitMs <= 0) break;
               await delay(waitMs);
             }
             check();
             if (metrics.requests >= config.limits.maxRequests) return stop("resource_limit");
-            nextLaunchAt = performance.now() + config.limits.minRequestIntervalMs;
+            pacing.reserve();
             metrics.requests++;
             attempted = attempt + 1;
             const id = `scam:${++sequence}`;
@@ -483,7 +470,7 @@ export function createScamRpcSource(options: ScamRpcOptions) {
               if (rateLimited) {
                 // Honor cooldown even when this call cannot retry. A sibling
                 // batch must not immediately repeat the same rate-limit burst.
-                cooldownUntil = Math.max(cooldownUntil, performance.now() + Math.max(backoffMs, retryAfterMs ?? 0));
+                pacing.cooldown(Math.max(backoffMs, retryAfterMs ?? 0));
               }
               const retry = error instanceof AdapterError && (error.code === "NETWORK_ERROR"
                 || (error.code === "HTTP_ERROR" && [429, 502, 503, 504].includes(error.status ?? 0)))
@@ -543,7 +530,7 @@ export function createScamRpcSource(options: ScamRpcOptions) {
           const monoNow = performance.now();
           // Round the zero-network-latency lower bound down and available time up.
           const minimumPacingMs = minimumRequests === 0 ? 0 : Math.floor(
-            Math.max(0, Math.max(nextLaunchAt, cooldownUntil) - monoNow)
+            Math.max(0, pacing.waitMs(monoNow))
             + (minimumRequests - 1) * config.limits.minRequestIntervalMs);
           const remainingTimeMs = Math.max(0, Math.ceil(Math.min(request.deadlineMs - now(), expiresAt - monoNow)));
           metrics.preflight = Object.freeze({ uniqueLogBlocks: logBlocks.size,

@@ -3,8 +3,8 @@
  * Publish only through ScamRpcSource.withBatch's final canonical-hash checks.
  */
 import type { Address, AdminEvent, AdminEventKind, BlockReference, DataCoverage, MissingInterval,
-  PoolAge, Subject, TokenProfileParams, TokenProfileValue } from "../types/scam.js";
-import { AdapterError } from "./errors.js";
+  PoolAge, Subject, TokenProfileParams, TokenProfileValue } from "../../types/scam.js";
+import { AdapterError } from "../shared/errors.js";
 import { createBlockTimeIndex } from "./scam-block-time.js";
 import { SCAM_DATA_BUILDER_VERSION } from "./scam-pool-history.js";
 import { ADMIN_EVENT_TOPICS, PAIR_CREATED_TOPIC, decodeAdminEvent, decodePairCreated } from "./scam-profile-codec.js";

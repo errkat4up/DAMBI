@@ -1,6 +1,6 @@
-import type { PolicySource } from "../ports/policy.js";
-import { AdapterError } from "./errors.js";
-import { createSignedBundleHttpSource, type SignedBundleHttpOptions } from "./signed-bundle-http.js";
+import type { PolicySource } from "../../ports/policy.js";
+import { AdapterError } from "../shared/errors.js";
+import { createSignedBundleHttpSource, type SignedBundleHttpOptions } from "../shared/signed-bundle-http.js";
 
 export interface PolicyApiSourceOptions extends SignedBundleHttpOptions {
   /** API origin only. HTTPS, or loopback HTTP for local development. */

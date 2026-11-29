@@ -1,14 +1,14 @@
-import type { Clock } from "../ports/clock.js";
-import type { FactProvider, FactResult } from "../ports/fact.js";
-import type { CallOptions } from "../types/options.js";
-import type { PlannedCall } from "../types/plan.js";
-import { AdapterError } from "./errors.js";
+import type { Clock } from "../../ports/clock.js";
+import type { FactProvider, FactResult } from "../../ports/fact.js";
+import type { CallOptions } from "../../types/options.js";
+import type { PlannedCall } from "../../types/plan.js";
+import { AdapterError } from "../shared/errors.js";
 import {
   balanceOfRequest, blockNumberRequest, chainIdRequest, decodeBalance,
   decodeQuantity, parseEip155ChainId, readRpcResult, resolveBalanceCall,
   type BalanceCall, type RpcRequest,
 } from "./evm-rpc.js";
-import { assertNotAborted, callSignal, fetchText } from "./http.js";
+import { assertNotAborted, callSignal, fetchText } from "../shared/http.js";
 
 export interface EvmRpcEndpoint {
   /** HTTPS endpoint (path/query allowed), or loopback HTTP for development. */

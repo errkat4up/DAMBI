@@ -1,8 +1,8 @@
-import type { PolicySource, SignedPolicyBundle } from "../ports/policy.js";
-import type { CallOptions } from "../types/options.js";
-import { AdapterError, type AdapterErrorCode } from "./errors.js";
-import { decodeQuantity, parseEip155ChainId, readRpcResult, RpcResponseError } from "./evm-rpc.js";
-import { assertNotAborted, callSignal, fetchText } from "./http.js";
+import type { PolicySource, SignedPolicyBundle } from "../../ports/policy.js";
+import type { CallOptions } from "../../types/options.js";
+import { AdapterError, type AdapterErrorCode } from "../shared/errors.js";
+import { decodeQuantity, parseEip155ChainId, readRpcResult, RpcResponseError } from "../evm/evm-rpc.js";
+import { assertNotAborted, callSignal, fetchText } from "../shared/http.js";
 
 export interface OnchainPolicySourceOptions {
   readonly rpcUrl: string;

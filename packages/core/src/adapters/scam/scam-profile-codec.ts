@@ -1,4 +1,4 @@
-import type { Address, AdminEventKind } from "../types/scam.js";
+import type { Address, AdminEventKind } from "../../types/scam.js";
 import { hash, type RpcLog } from "./scam-rpc-codec.js";
 
 // Exact standard event encodings only; recognizing a topic does not establish

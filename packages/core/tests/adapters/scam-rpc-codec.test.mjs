@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   address, hash, quantity, decodeBlock, decodeLogs,
   decodeAddressWord, decodeReserves, decodeDecimals, decodeCode,
-} from "../../dist/adapters/scam-rpc-codec.js";
+} from "../../dist/adapters/scam/scam-rpc-codec.js";
 
 const ADDRESS = `0x${"ab".repeat(20)}`;
 const BLOCK_HASH = `0x${"cd".repeat(32)}`;
