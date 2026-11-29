@@ -227,7 +227,9 @@ async fn protected_route_rejects_missing_token() {
 async fn official_hub_versions_require_exact_admin_approval_and_one_dispatch() {
     use reqwest::{Client, StatusCode};
     use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
     use sqlx_core::query::query;
+    use sqlx_core::row::Row;
 
     let (state, _tmp) = spawn_state();
     let database = state.global_db.clone();
@@ -256,7 +258,10 @@ async fn official_hub_versions_require_exact_admin_approval_and_one_dispatch() {
         "cedar_text":format!("@id(\"{id}\") @severity(\"warn\") forbid(principal, action, resource);"),
         "manifest":{"id":id,"schema_version":2,"trigger":{"where":{}}}})
     };
-    let original = json!([member("zeta"), member("alpha")]);
+    let mut original = json!([member("zeta"), member("alpha")]);
+    // Keep a nested field named _template and enough sibling fields to
+    // distinguish order-preserving projection from swapping in the last key.
+    original[0]["manifest"]["custom_context"] = json!({"fields":{"_template":{"type":"String"}}});
     let listing = json!({"slug":format!("release-{}",Uuid::new_v4()),"kind":"set",
         "display_name":{"en":"Release test"},"members":original});
     let created: Value = http
@@ -331,6 +336,68 @@ async fn official_hub_versions_require_exact_admin_approval_and_one_dispatch() {
             .collect::<Vec<_>>(),
         ["zeta", "alpha"]
     );
+    let edited = query("UPDATE market_listing_versions SET members=jsonb_set(members, '{0,manifest,_template}', $1) WHERE listing_id=$2 AND version='1.0.0' RETURNING members")
+        .bind(json!({"label":"editor metadata"}))
+        .bind(Uuid::parse_str(id).unwrap())
+        .fetch_one(database.pool())
+        .await
+        .unwrap()
+        .get::<Value, _>("members");
+    assert_eq!(
+        edited[0]["manifest"]["_template"]["label"],
+        "editor metadata"
+    );
+    let legacy: Vec<_> = edited.as_array().unwrap().iter().map(|member| {
+        json!({"id":member["slug"],"policy":member["cedar_text"],"manifest":member["manifest"]})
+    }).collect();
+    let legacy_content = serde_json::to_string(&legacy).unwrap();
+    let legacy_digest = format!(
+        "0x{}",
+        hex::encode(Sha256::digest(legacy_content.as_bytes()))
+    );
+    // Model a previously approved writer that included the author's UI metadata.
+    query("INSERT INTO market_onchain_releases (listing_id,version,chain_id,registry,env,content_digest,content_json,approved_by) VALUES ($1,'1.0.0',31337,$2,'staging',$3,$4,$5)")
+        .bind(Uuid::parse_str(id).unwrap())
+        .bind(target["registry"].as_str().unwrap())
+        .bind(&legacy_digest)
+        .bind(&legacy_content)
+        .bind(&admin_id)
+        .execute(database.pool())
+        .await
+        .unwrap();
+    let projected: Value = post("1.0.0", "preview", &admin, &target)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(projected["state"], "pending");
+    assert_eq!(projected["contentJson"], preview["contentJson"]);
+    assert_eq!(projected["contentDigest"], preview["contentDigest"]);
+    let mut stale = target.clone();
+    stale["contentDigest"] = json!(legacy_digest);
+    assert_eq!(
+        post("1.0.0", "approve", &admin, &stale)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let stale_queue: Value = queue(&admin)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!stale_queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["listingId"] == id));
     let mut req = target.clone();
     req["contentDigest"] = preview["contentDigest"].clone();
     assert_eq!(
