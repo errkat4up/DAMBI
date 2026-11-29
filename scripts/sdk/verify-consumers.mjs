@@ -40,7 +40,7 @@ function inside(parent, child) {
 
 // The consumer receives recorded inputs and a signed advisory configuration.
 // Its decoder, WASM and planner all come from the installed tarball.
-async function giwaPlanningFixture() {
+async function giwaConsumerFixture() {
   const evidence = JSON.parse(await readFile(join(root, "fixtures/sdk/giwa-sf0/rpc-evidence.json"), "utf8"));
   const requestFor = (hash) => {
     const tx = evidence.queries.find(({ request }) =>
@@ -58,9 +58,9 @@ async function giwaPlanningFixture() {
   const swap = evidence.observations.swap;
   const chainId = Number(evidence.chainId);
   const [quoteToken, token] = swap.path;
-  const candidate = { rules: [{ id: "r1", enabled: true, kind: "change_count", metric: "price_quote_per_token",
-    lookbackSec: 3600, direction: "either", changeMode: "cumulative", thresholdBps: 500, count: 3 }],
-    bucketMs: 1000, gridOriginMs: 0, warmupSec: 86_400, maxDataAgeSec: 30 };
+  const candidate = { rules: [{ id: "r1", enabled: true, kind: "change_count", metric: "quote_reserve",
+    lookbackSec: 10, direction: "either", changeMode: "step", thresholdBps: 500, count: 2 }],
+    bucketMs: 1000, gridOriginMs: 0, warmupSec: 1, maxDataAgeSec: 30 };
   const presetId = "giwa-consumer";
   const now = Date.now();
   const payload = JSON.stringify({ kind: "scam_bundle", schema: "0.1", sequence: "1",
@@ -70,7 +70,7 @@ async function giwaPlanningFixture() {
     support: [{ chainId, venue: "uniswap_v2", factories: [swap.factory], quoteTokens: [quoteToken],
       exemptTokens: [quoteToken], allowedBucketMs: [1000], confirmDepth: 2 }],
     presets: [{ id: presetId, purpose: "demo",
-      selection: { ageThresholdSec: 3600, unknownAge: "new_provisional_insufficient" },
+      selection: { ageThresholdSec: 60, unknownAge: "new_provisional_insufficient" },
       newMarket: { ...candidate, id: "new" }, established: { ...candidate, id: "established" } }],
     templates: {}, model: null });
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -212,6 +212,7 @@ try {
     await cp(join(root, "examples/sdk-adapters", name), join(consumer, name));
   }
   await cp(new URL("./consumer-cases.mjs", import.meta.url), join(consumer, "consumer-cases.mjs"));
+  await cp(join(root, "packages/core/tests/adapters/helpers/scam-provider-fixture.mjs"), join(consumer, "scam-provider-fixture.mjs"));
   // Keep the full public-contract regression outside the workspace too. In
   // particular, decoder declarations must come from the actual tarball, not a
   // source alias, ambient shim or a locally generated workspace declaration.
@@ -236,7 +237,7 @@ try {
   const packageInfo = JSON.parse(await readFile(join(installedPath, "package.json"), "utf8"));
   assert.equal(packageInfo.name, "@dambi/core");
   const imports = {};
-  const giwa = await giwaPlanningFixture();
+  const giwa = await giwaConsumerFixture();
   for (const name of ["@dambi/core", "@dambi/core/adapters", "@dambi/core/decoders"]) {
     const subpath = name === "@dambi/core" ? "." : `.${name.slice("@dambi/core".length)}`;
     const exported = packageInfo.exports[subpath]?.import;

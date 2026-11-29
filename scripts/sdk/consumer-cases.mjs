@@ -2,8 +2,9 @@
 // This module runs unchanged under Node and Chromium; no workspace imports.
 import { createAdapterCore } from "./client.mjs";
 import { createCore } from "@dambi/core";
-import { createPolicyApiSource } from "@dambi/core/adapters";
+import { createEvmFactProvider, createPolicyApiSource, createScamFactProvider } from "@dambi/core/adapters";
 import { decoderSnapshot } from "@dambi/core/decoders";
+import { scamProviderRpcFixture } from "./scam-provider-fixture.mjs";
 
 const OWNER = "0x000000000000000000000000000000000000aaaa";
 const TOKEN = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
@@ -43,13 +44,20 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
   } finally { core.dispose(); }
 
   const policy = createPolicyApiSource(settings.policy);
+  const raw = scamProviderRpcFixture({ ...giwa.subject, now: Math.floor(Date.now() / 1000) * 1000 });
+  const facts = createScamFactProvider({
+    policy: createEvmFactProvider(settings.fact),
+    rpc: { ...raw.rpc, verification: { history: "rpc_anchor", stateBinding: "number_recheck" } },
+    factorySupport: raw.factorySupport, history: raw.history, profile: raw.profile,
+    limits: { timeoutMs: 2500, maxCalls: 4, maxTargets: 1, maxRequestBytes: 100_000, maxResultBytes: 1_000_000 },
+  });
   let giwaFactFetches = 0;
   core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits,
     enforcement: settings.enforcement, scam: giwa.config, ports: {
       policy: { fetch: (options) => policy.fetch(options), fetchScam: async () => giwa.bundle },
-      fact: { async fetch() {
+      fact: { async fetch(calls, context) {
         giwaFactFetches++;
-        throw new Error("GIWA planning and unsupported inputs must not fetch Facts");
+        return facts.fetch(calls, context);
       } },
     } });
   try {
@@ -118,6 +126,25 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
       equal(giwaFactFetches, 0, `${entry.id}: neither policy nor scam provider may be called`);
     }
     await passed("packaged GIWA decoder plans the recorded pool only; all path defaults and truncated ABI remain explicit and produce no scam calls");
+
+    // Decode recorded calldata and collect synthetic Sync logs through the packaged provider.
+    const verdict = await core.check(giwa.request);
+    check(raw.calls.some((rpc) => rpc.method === "eth_getLogs" && rpc.params[0].address === giwa.subject.pool),
+      "the installed provider must read the decoded pool logs");
+    equal(verdict.source, "evaluated", "GIWA raw swap evaluated");
+    equal(verdict.scam?.status, "warn", "GIWA reserve changes trigger a scam warning");
+    equal(verdict.decision, "warn", "the installed Core returns the scam warning to the wallet");
+    equal(verdict.scam.targets.length, 1, "GIWA target count");
+    const [target] = verdict.scam.targets;
+    for (const [field, value] of Object.entries(giwa.subject)) {
+      equal(target.subject[field], value, `evaluated GIWA subject.${field}`);
+    }
+    equal(target.analysisMode, "real", "GIWA analysis mode");
+    const { id, version, contractVersion } = target.binding.algorithm;
+    equal([id, version, contractVersion], ["dambi.scam.window-rules", "0.2.0", 2], "GIWA algorithm identity");
+    equal(target.rules.map(({ ruleId, state, evidence }) => [ruleId, state, evidence?.observed, evidence?.coverageBps]),
+      [["r1", "fired", 2, 10_000]], "two reserve changes must fire the signed rule");
+    await passed("recorded GIWA raw swap + synthetic RPC executes the packaged real algorithm and fires r1");
   } finally { core.dispose(); }
 
   await control("reset", { policy: "optional" });

@@ -1,5 +1,5 @@
-import assert from "node:assert/strict";
-import { V2_SYNC_TOPIC } from "../../../dist/adapters/scam/scam-pool-history.js";
+// Uniswap V2 Sync(uint112,uint112) event signature used by the synthetic pair.
+const V2_SYNC_TOPIC = "0x1c411e9a96e071241c2f21f7726b17ae89e3cab4c78be50e062b03a9fffbbad1";
 
 const quantity = (n) => `0x${BigInt(n).toString(16)}`;
 const word = (n) => BigInt(n).toString(16).padStart(64, "0");
@@ -63,7 +63,7 @@ export function scamProviderRpcFixture({ now, chainId, factory, pool, token, quo
         "0x0902f1ac": `0x${word(1_000)}${word(1_000)}${word(0)}`,
         "0x313ce567": `0x${word(18)}`,
       }[selector];
-      assert.notEqual(result, undefined, `Unexpected synthetic selector: ${selector}`);
+      if (result === undefined) throw new Error(`Unexpected synthetic selector: ${selector}`);
       return ok(result);
     }
     throw new Error(`Unexpected synthetic RPC method: ${rpc.method}`);
