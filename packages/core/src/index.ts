@@ -17,3 +17,11 @@ export type {
   DataCoverage, FixedReference, Subject, PoolAge,
   HistoryVerification, StateBinding, VerificationTimeSource, MethodVerification, AnalysisVerification,
 } from "./types/scam.js";
+
+export type { KkoriProvider } from "./ports/kkori.js";
+export type {
+  KkoriAddress, KkoriDigest, KkoriFinality, KkoriRisk, KkoriScope, KkoriTrust, KkoriLimits,
+  KkoriConfig, PlannedKkoriCall, KkoriCertificate, KkoriAttestation, KkoriAnchor,
+  KkoriVerification, KkoriReason, KkoriVerifiedFact, KkoriUnavailableFact,
+  KkoriFact, KkoriFactBatch, KkoriTargetReport, KkoriReport,
+} from "./types/kkori.js";

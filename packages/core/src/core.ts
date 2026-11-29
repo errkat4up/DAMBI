@@ -8,6 +8,8 @@ import type { CoreDiagnostic } from "./types/errors.js";
 import { initializeCore } from "./runtime/core-runtime.js";
 import type { PolicySource } from "./ports/policy.js";
 import type { FactProvider } from "./ports/fact.js";
+import type { KkoriProvider } from "./ports/kkori.js";
+import type { KkoriConfig, KkoriFactBatch } from "./types/kkori.js";
 import type { Clock } from "./ports/clock.js";
 import type { ScamConfig, ScamFactBatch, ScamSettings } from "./types/scam.js";
 
@@ -15,6 +17,7 @@ import type { ScamConfig, ScamFactBatch, ScamSettings } from "./types/scam.js";
 export interface Ports {
   readonly policy: PolicySource;
   readonly fact: FactProvider;
+  readonly kkori?: KkoriProvider;
 }
 
 /**
@@ -41,6 +44,8 @@ export interface CoreConfig {
   readonly enforcement: "advisory" | "enforcing";
   /** Independent advisory analysis. Absence retains the original policy path. */
   readonly scam?: ScamConfig;
+  /** Optional asset attestation channel, independent of personal transaction policies. */
+  readonly kkori?: KkoriConfig;
 }
 
 export interface DambiCore {
@@ -57,7 +62,7 @@ export interface DambiCore {
    * foreign, reused or TTL-expired handles throw CoreError. A valid handle with bad
    * Facts or expired trust returns deny + fail_closed. Retry with a new plan.
    */
-  evaluate(plan: CorePlan, facts: FactBatch, scamFacts?: ScamFactBatch): Verdict;
+  evaluate(plan: CorePlan, facts: FactBatch, scamFacts?: ScamFactBatch, kkoriFacts?: KkoriFactBatch): Verdict;
   /**
    * Releases an unevaluated plan immediately without evaluating or emitting hooks.
    * Requires the original instance-owned object; reuse throws PLAN_CONSUMED.

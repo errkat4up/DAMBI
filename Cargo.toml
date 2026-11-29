@@ -14,6 +14,7 @@ members = [
     "crates/policy-engine",
     "crates/policy-engine-wasm",
     "crates/scam-filter",
+    "crates/kkori-analysis",
     # crates/integration-tests is LOCAL-ONLY (gitignored, no production logic) —
     # intentionally NOT a member so a fresh clone builds without the dir present.
     "crates/adapters/abi-resolver",
@@ -51,6 +52,7 @@ thiserror = "2"
 # Internal crates referenced by path.
 dambi-core = { path = "crates/dambi-core", version = "0.1.0" }
 scam-filter = { path = "crates/scam-filter", version = "0.2.0" }
+kkori-analysis = { path = "crates/kkori-analysis", version = "0.1.0" }
 policy-engine = { path = "crates/policy-engine", version = "0.1.0" }
 abi-resolver = { path = "crates/adapters/abi-resolver", version = "0.1.0" }
 mappers = { path = "crates/adapters/mappers", version = "0.1.0" }

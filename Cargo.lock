@@ -1458,6 +1458,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kkori-analysis"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "scam-filter",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"

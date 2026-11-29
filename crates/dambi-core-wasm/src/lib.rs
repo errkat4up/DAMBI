@@ -119,6 +119,52 @@ impl WasmCore {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_enriched(
+        &mut self,
+        plan_id: &str,
+        facts_json: &str,
+        scam_input_json: &str,
+        kkori_input_json: &str,
+        now_ms: f64,
+        clock: &js_sys::Function,
+    ) -> String {
+        envelope(integer(now_ms, "nowMs").and_then(|now| {
+            self.session.evaluate_enriched(
+                plan_id,
+                facts_json,
+                scam_input_json,
+                kkori_input_json,
+                now,
+                &mut || read_clock(clock),
+            )
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_check_enriched(
+        &mut self,
+        plan_id: &str,
+        facts_json: &str,
+        scam_input_json: &str,
+        kkori_input_json: &str,
+        now_ms: f64,
+        failure: &str,
+        clock: &js_sys::Function,
+    ) -> String {
+        envelope(integer(now_ms, "nowMs").and_then(|now| {
+            self.session.evaluate_check_enriched(
+                plan_id,
+                facts_json,
+                scam_input_json,
+                kkori_input_json,
+                now,
+                failure,
+                &mut || read_clock(clock),
+            )
+        }))
+    }
+
     pub fn set_scam_settings(&mut self, settings_json: &str) -> String {
         envelope(
             self.session

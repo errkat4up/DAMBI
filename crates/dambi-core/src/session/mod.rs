@@ -7,6 +7,7 @@
 
 mod config;
 mod facts;
+mod kkori;
 mod request;
 mod scam;
 
@@ -78,6 +79,7 @@ pub struct CoreSession {
     // retaining request/snapshot data or accumulating an unbounded history.
     retired: VecDeque<(String, &'static str)>,
     scam: Option<scam::State>,
+    kkori: Option<kkori::Config>,
 }
 
 struct PendingPlan {
@@ -88,6 +90,7 @@ struct PendingPlan {
     nodes: Vec<Node>,
     partial: bool,
     scam: Option<scam::Plan>,
+    kkori: Option<kkori::Plan>,
 }
 
 struct Node {
@@ -151,6 +154,7 @@ impl CoreSession {
             plans: BTreeMap::new(),
             retired: VecDeque::new(),
             scam: config.scam.map(scam::State::new).transpose()?,
+            kkori: config.kkori,
         })
     }
 
@@ -215,6 +219,11 @@ impl CoreSession {
             .as_ref()
             .map(|state| state.pin(&nodes, &plan_id, now_ms));
         let scam_calls = scam.as_ref().map(|plan| plan.calls.clone());
+        let kkori = self
+            .kkori
+            .as_ref()
+            .map(|config| config.pin(&nodes, &plan_id));
+        let kkori_calls = kkori.as_ref().map(|plan| plan.calls.clone());
         let policy_plan_deadline = expires_at.min(snapshot.policy().valid_until_ms());
         self.plans.insert(
             plan_id.clone(),
@@ -226,10 +235,15 @@ impl CoreSession {
                 nodes,
                 partial: request.partial,
                 scam,
+                kkori,
             },
         );
         self.next_plan = number;
         let mut result = json!({ "planId": plan_id, "calls": calls, "expiresAt": expires_at, "metadata": metadata });
+        if let Some(calls) = kkori_calls {
+            result["kkoriCalls"] = json!(calls);
+            result["policyPlanDeadlineMs"] = json!(policy_plan_deadline);
+        }
         if let Some(calls) = scam_calls {
             result["scamCalls"] = json!(calls);
             // Native-owned private orchestration hint; the SDK does not expose
@@ -267,7 +281,7 @@ impl CoreSession {
         facts_json: &str,
         now_ms: u64,
     ) -> Result<Value, SessionError> {
-        self.evaluate_inner(plan_id, facts_json, now_ms, None, None, None)
+        self.evaluate_inner(plan_id, facts_json, now_ms, None, None, None, None)
     }
 
     /// SDK check orchestration can report a failed external operation, but it
@@ -293,7 +307,7 @@ impl CoreSession {
                 "invalid check failure category",
             ));
         }
-        self.evaluate_inner(plan_id, facts_json, now_ms, Some(failure), None, None)
+        self.evaluate_inner(plan_id, facts_json, now_ms, Some(failure), None, None, None)
     }
 
     /// Additive scam data channel. Caller data cannot replace pinned settings,
@@ -312,6 +326,7 @@ impl CoreSession {
             now_ms,
             None,
             Some(scam_input_json),
+            None,
             Some(now),
         )
     }
@@ -345,6 +360,65 @@ impl CoreSession {
             now_ms,
             Some(failure),
             Some(scam_input_json),
+            None,
+            Some(now),
+        )
+    }
+
+    /// Additive enrichment entry point; original policy/scam exports stay intact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_enriched(
+        &mut self,
+        plan_id: &str,
+        facts_json: &str,
+        scam_input_json: &str,
+        kkori_input_json: &str,
+        now_ms: u64,
+        now: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, SessionError> {
+        self.evaluate_inner(
+            plan_id,
+            facts_json,
+            now_ms,
+            None,
+            Some(scam_input_json),
+            Some(kkori_input_json),
+            Some(now),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_check_enriched(
+        &mut self,
+        plan_id: &str,
+        facts_json: &str,
+        scam_input_json: &str,
+        kkori_input_json: &str,
+        now_ms: u64,
+        failure: &str,
+        now: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, SessionError> {
+        if !matches!(
+            failure,
+            "" | "aborted"
+                | "timeout"
+                | "fact_fetch_failed"
+                | "invalid_fact"
+                | "limit_exceeded"
+                | "engine_error"
+        ) {
+            return Err(SessionError::new(
+                "ENGINE_ERROR",
+                "invalid check failure category",
+            ));
+        }
+        self.evaluate_inner(
+            plan_id,
+            facts_json,
+            now_ms,
+            Some(failure),
+            Some(scam_input_json),
+            Some(kkori_input_json),
             Some(now),
         )
     }
@@ -372,6 +446,7 @@ impl CoreSession {
             .install_fixture(fixture_json, now_ms)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_inner(
         &mut self,
         plan_id: &str,
@@ -379,6 +454,7 @@ impl CoreSession {
         now_ms: u64,
         check_failure: Option<&str>,
         scam_input: Option<&str>,
+        kkori_input: Option<&str>,
         mut current_time: Option<&mut dyn FnMut() -> u64>,
     ) -> Result<Value, SessionError> {
         self.live()?;
@@ -398,7 +474,10 @@ impl CoreSession {
                     .scam
                     .as_ref()
                     .map(|scam| scam.failed(crate::scam::FailureReason::NoTimeBudget));
-                return Ok(scam::compose(report.finish(&self.enforcement, &plan), scam));
+                return Ok(kkori::compose(
+                    scam::compose(report.finish(&self.enforcement, &plan), scam),
+                    plan.kkori.as_ref().map(|k| k.failed("no_time_budget")),
+                ));
             }
             return Err(SessionError::new("PLAN_EXPIRED", "plan TTL has expired"));
         }
@@ -464,23 +543,23 @@ impl CoreSession {
                 None,
                 None,
             );
-            return Ok(scam::compose(
-                report.finish(&self.enforcement, &plan),
-                scam_result,
+            return Ok(kkori::compose(
+                scam::compose(report.finish(&self.enforcement, &plan), scam_result),
+                plan.kkori.as_ref().map(|k| k.failed("no_time_budget")),
             ));
         }
         if evaluated_at >= plan.expires_at {
             report.fail("timeout", "plan expired during evaluation", None, None);
-            return Ok(scam::compose(
-                report.finish(&self.enforcement, &plan),
-                scam_result,
+            return Ok(kkori::compose(
+                scam::compose(report.finish(&self.enforcement, &plan), scam_result),
+                plan.kkori.as_ref().map(|k| k.failed("no_time_budget")),
             ));
         }
         if let Err(error) = plan.snapshot.ensure_usable(evaluated_at) {
             report.fail("trust_expired", error.message, None, None);
-            return Ok(scam::compose(
-                report.finish(&self.enforcement, &plan),
-                scam_result,
+            return Ok(kkori::compose(
+                scam::compose(report.finish(&self.enforcement, &plan), scam_result),
+                plan.kkori.as_ref().map(|k| k.failed("no_time_budget")),
             ));
         }
         let accepted = facts::validate(
@@ -545,9 +624,37 @@ impl CoreSession {
                 Err(error) => report.fail("engine_error", error.message, None, Some(&node.path)),
             }
         }
-        Ok(scam::compose(
-            report.finish(&self.enforcement, &plan),
-            scam_result,
+        // Certificate deadlines are checked after policy evaluation too. They
+        // cannot be extended by provider metadata or a cached verification.
+        let kkori_result = plan.kkori.as_ref().map(|kkori| {
+            let finished_at = current_time.map(|clock| clock()).unwrap_or(evaluated_at);
+            if finished_at > MAX_SAFE_INTEGER || finished_at < evaluated_at {
+                report.fail(
+                    "engine_error",
+                    "evaluation clock is invalid or moved backwards",
+                    None,
+                    None,
+                );
+                return kkori.failed("no_time_budget");
+            }
+            if finished_at >= plan.expires_at {
+                report.fail("timeout", "plan expired during evaluation", None, None);
+                return kkori.failed("no_time_budget");
+            }
+            if let Err(error) = plan.snapshot.ensure_usable(finished_at) {
+                report.fail("trust_expired", error.message, None, None);
+                return kkori.failed("no_time_budget");
+            }
+            kkori.evaluate(
+                plan_id,
+                kkori_input,
+                finished_at,
+                plan.expires_at.min(plan.snapshot.policy().valid_until_ms()),
+            )
+        });
+        Ok(kkori::compose(
+            scam::compose(report.finish(&self.enforcement, &plan), scam_result),
+            kkori_result,
         ))
     }
 
@@ -687,6 +794,7 @@ impl CoreSession {
         self.refresh = None;
         self.scam_refresh = None;
         self.scam = None;
+        self.kkori = None;
     }
 
     fn live(&self) -> Result<(), SessionError> {

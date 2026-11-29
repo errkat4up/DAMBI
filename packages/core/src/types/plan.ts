@@ -1,4 +1,5 @@
 import type { FactResult } from "../ports/fact.js";
+import type { PlannedKkoriCall } from "./kkori.js";
 import type { PlannedScamCall } from "./scam.js";
 
 /** A read-only Fact enrichment call, never a transaction to submit. */
@@ -32,6 +33,8 @@ export interface CorePlan {
   readonly calls: readonly PlannedCall[];
   /** Separate advisory calls; absent when Scam Filter is unconfigured. */
   readonly scamCalls?: readonly PlannedScamCall[];
+  /** Separate certificate calls; absent when Kkori is unconfigured. */
+  readonly kkoriCalls?: readonly PlannedKkoriCall[];
   /** Plan TTL deadline in Unix ms. Snapshot validity is checked independently. */
   readonly expiresAt: number;
 }

@@ -1,7 +1,7 @@
 # Server-only workspace. Shared model crates remain owned by the SDK root.
 [workspace]
 resolver = "2"
-members = ["db", "sync", "server"]
+members = ["db", "sync", "server", "kkori"]
 
 [workspace.package]
 version = "0.1.0"

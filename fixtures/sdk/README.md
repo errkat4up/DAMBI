@@ -563,3 +563,20 @@ Registry 의존성은 기존 Decoder 시험과 같다. 없을 때만 `npm ci --p
 2026-09-13, 기준 커밋 `40a268c` 이후 D3 변경(공유 원본 이동·소비자 전환·정책/Fact fixture·CI 진입점)은 **사용자 제공 실행 로그 기준 검증 완료**다. `policy:test`는 **29/29 통과**(`duration_ms=445.847167`), `decoder:test:approve-policy`는 **7/7 통과**(`duration_ms=1546.184`)했으며 두 실행 모두 suites·실패·취소·건너뛰기·todo는 0이다. 중간의 `zsh: command not found: decoder:test:approve-policy`는 npm script 이름을 직접 실행한 명령 오류이며, 이후 `npm run decoder:test:approve-policy`로 정상 실행해 통과했다. 기존 정적 대조에서 Cedar/manifest 10개와 직렬화 baseline hash 불변 및 변경 JavaScript 구문을 확인했다. D3 변경은 미커밋 상태이며, 이번 기록 갱신에서는 빌드·시험·설치·커밋·푸시를 실행하지 않았다.
 
 다음 단계는 D4 계약 초안 및 제품 snapshot 범위 결정이다. D4 상세 단계는 [기존 개발 계획](../../docs/sdk-migration/decoder-core-adapters-plan.md#d4-core에-넘길-번들고정-스냅샷)을 따른다. 첫 Fact method의 runtime 검증은 후속 Core·A2 단계에 남는다. 모든 번들 구현·정상/오류 API fixture·실제 서명 검증·Core 연결은 이번 D3 완료 범위에 포함하지 않는다.
+
+## kkori 인증서 v1
+
+2026-11-29, `main@a6e1e80` 기반 `kkori-certificate` 작업본의 변경 범위: EAS 계약·codec/verifier, SDK Native/WASM·전송/지원 Swap 연결, V2 이력·거래량·고정 슬롯 분석, PostgreSQL cursor/evidence/job/API, 발급·nonce 예약·복구 도구, 지갑 예제와 CI 연결. [단계 상태](../../docs/sdk-migration/kkori-development-plan.md#9-구현-순서와-완료-조건)와 [사용 방법·제한](../../packages/core/docs/kkori.md)을 함께 본다.
+
+| 검증 | 결과 |
+| --- | --- |
+| SDK runtime·adapter·지갑 예제 | 262 통과 / 0 실패 |
+| Native kkori·기존 session | 29 통과 / 0 실패 |
+| 분석 / 서버 기본 / 실제 PostgreSQL / 실제 CLI·DB 발급 연결 | 각각 12 / 5 / 1 / 1 통과, 0 실패 |
+| RPC·발급·DB bridge·Rust→JS 계약 / 실제 EAS Anvil 수명주기 | 각각 20 / 1 통과, 0 실패 |
+| 별도 scam fixture / CI 선택·워크플로·시험목록·격리 도구 | 각각 18 / 25 통과, 0 실패 |
+| 동일 npm tarball의 Node·Chromium·소비자 타입 | 14개 그룹 통과 |
+
+Core/WASM 빌드·TypeScript·관련 Rust Clippy·diff 검사를 통과했다. 초기 runtime 시험의 생성 fixture 누락은 fixture/session runner 준비 후 관련 시험 재실행으로 해소했다. 비공개 Nodit 설정의 실제 HTTPS로 chain·EAS proxy/implementation·pool identity·Swap 조회를 확인했고, collector는 finalized `42591631–42591633` 3블록 저장→커서 재개(추가 0블록), 과거 reserve seed 조회를 확인했다. 이 좁은 구간의 Sync/Swap은 0개이므로 거래량 탐지의 실측 성능 증거로 사용하지 않는다. DB·Anvil 검증용 로컬 리소스는 정리했다. 실제 EAS 시험은 upstream 1.4.0 계약이며 GIWA beta 배포의 발급 수용시험을 대신하지 않는다.
+
+남은 문제: 실제 GIWA schema 등록·UID 발급/갱신/철회, 호스트 서명기와 운영 스케줄 연결, 제품 preset·freshness/만료 주기 보정, 장기 이력·지연 검증 및 공식 Dojang 연동. 전체 원격 CI와 운영 배포는 실행하지 않았다. 사용자가 지정한 공개 발행자와 unsigned 등록 요청은 `contracts/kkori-v1/`에 준비했으며, 비공개 설정값은 변경 파일에 포함되지 않는다. 푸시·GIWA 거래 전송은 하지 않았다.

@@ -430,6 +430,9 @@ jobs:
       - name: SDK isolation lifecycle tests
         run: node --test scripts/sdk/isolated-workspace.test.mjs scripts/sdk/run-tests.test.mjs
 
+      - name: Kkori private RPC transport boundaries
+        run: node --test scripts/kkori/rpc.test.mjs
+
       - name: Prepare isolated SDK sources and lockfile
         run: npm run sdk:verify:isolated -- --ci-prepare
 
@@ -450,6 +453,14 @@ jobs:
 
       - name: SDK source isolation (Native + WASM + types + runtime/check)
         run: npm run sdk:verify:isolated -- --ci-verify
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+
+      - name: Kkori worker wire contract and EAS lifecycle
+        working-directory: ${{ runner.temp }}/dambi-sdk-isolated
+        run: node --test scripts/kkori/backend-contract.test.mjs scripts/kkori/issuer.test.mjs scripts/kkori/jobs.test.mjs scripts/kkori/eas.integration.test.mjs
 
       - name: Upload the isolated Core package for SDK and extension consumers
         uses: actions/upload-artifact@v4

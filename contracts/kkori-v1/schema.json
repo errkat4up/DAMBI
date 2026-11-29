@@ -1,0 +1,28 @@
+{
+  "formatVersion": 1,
+  "schema": "uint16 formatVersion,uint256 subjectChainId,address token,bytes32 scopeHash,uint64 windowStart,uint64 windowEnd,uint32 evaluationStepSec,uint256 observedBlockNumber,bytes32 observedBlockHash,uint8 observationFinality,string policyVersion,bytes32 policyHash,bytes32 configHash,string engineVersion,uint32 expectedCount,uint32 passCount,uint32 warnCount,uint32 denyCount,uint32 unknownCount,uint8 currentRisk,uint64 currentRiskAt,bytes32 evidenceHash,string evidenceURI,uint64 sequence",
+  "resolver": "0x0000000000000000000000000000000000000000",
+  "revocable": true,
+  "schemaUid": "0xb978c9949e1bf5931073a581b822aefd8dff50a0ec60190b7df1049afc9068af",
+  "recipient": "token",
+  "finality": {
+    "safe": 0,
+    "finalized": 1
+  },
+  "risk": {
+    "unknown": 0,
+    "clear": 1,
+    "warn": 2,
+    "deny": 3
+  },
+  "reserved": [
+    "denyCount must be 0",
+    "currentRisk deny unsupported in v1"
+  ],
+  "hashDomains": {
+    "scope": "dambi.kkori.scope.v1",
+    "policy": "dambi.kkori.policy.v1",
+    "config": "dambi.kkori.config.v1",
+    "evidence": "dambi.kkori.evidence.v1"
+  }
+}

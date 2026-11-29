@@ -17,3 +17,5 @@ export type { PoolHistoryBuildLimits } from "./scam/scam-pool-history.js";
 export type { FactoryHistorySupport, TokenAdminSupport, TokenProfileBuildOptions } from "./scam/scam-token-profile.js";
 export type { ScamRpcLimits, ScamRpcOptions, ScamRpcDiagnostic, ScamVerificationOptions } from "./scam/scam-rpc.js";
 export type { ScamHistoryStoreOptions } from "./scam/scam-history-store.js";
+export { createKkoriClient } from "./kkori/client.js";
+export type { KkoriClient, KkoriClientOptions, KkoriDeploymentPin, KkoriRpcTransport } from "./kkori/client.js";

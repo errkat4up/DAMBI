@@ -5,6 +5,9 @@
   "description": "Dambi monorepo \u2014 Rust backend (crates/), browser extension. Frontend lives in browser-extension/dashboard/ for now.",
   "packageManager": "yarn@4.14.1",
   "scripts": {
+    "kkori:preflight": "node scripts/kkori/preflight.mjs",
+    "kkori:server": "node scripts/kkori/server.mjs",
+    "kkori:test:tooling": "node --test scripts/kkori/rpc.test.mjs scripts/kkori/issuer.test.mjs scripts/kkori/backend-contract.test.mjs scripts/kkori/jobs.test.mjs",
     "server:local": "bash scripts/start-policy-server.sh local",
     "server:ext": "bash scripts/start-policy-server.sh ext",
     "core:typecheck": "yarn workspace @dambi/core typecheck",

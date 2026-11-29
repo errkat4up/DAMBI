@@ -2,7 +2,7 @@
 // This module runs unchanged under Node and Chromium; no workspace imports.
 import { createAdapterCore } from "./client.mjs";
 import { createCore } from "@dambi/core";
-import { createPolicyApiSource } from "@dambi/core/adapters";
+import { createPolicyApiSource, createKkoriClient } from "@dambi/core/adapters";
 import { decoderSnapshot } from "@dambi/core/decoders";
 
 const OWNER = "0x000000000000000000000000000000000000aaaa";
@@ -118,6 +118,46 @@ export async function runConsumerCases({ settings, giwa, control, browser = fals
       equal(giwaFactFetches, 0, `${entry.id}: neither policy nor scam provider may be called`);
     }
     await passed("packaged GIWA decoder plans the recorded pool only; all path defaults and truncated ABI remain explicit and produce no scam calls");
+  } finally { core.dispose(); }
+
+  await control("reset", { policy: "day1" });
+  check(typeof createKkoriClient === "function", "installed public Kkori factory export");
+  const hash = digit => `0x${digit.repeat(64)}`;
+  const kkoriScope = { ...giwa.subject, chainId: "eip155:91342", scopeHash: hash("1") };
+  const kkoriTrust = { revision: "consumer-v1", chainId: "eip155:91342",
+    easAddress: "0x4200000000000000000000000000000000000021", schemaRegistryAddress: "0x4200000000000000000000000000000000000020",
+    schemaUid: hash("2"), attester: OWNER, policyVersion: "consumer-v1", policyHash: hash("3"), configHash: hash("4"),
+    engineVersion: "consumer-v1", finality: "finalized", registrationBlock: "1" };
+  let revoked = false;
+  core = await createCore({ decoderSnapshot, trust: settings.trust, limits: settings.limits, enforcement: settings.enforcement,
+    kkori: { mode: "advisory", scopes: [kkoriScope], trust: kkoriTrust,
+      limits: { timeoutMs: 2000, maxCalls: 4, maxResultBytes: 100000, maxObservationAgeMs: 60000, maxStateAgeMs: 60000, maxVerificationAgeMs: 30000, allowedClockSkewMs: 0 } },
+    ports: { policy: createPolicyApiSource(settings.policy), fact: { async fetch(_calls, { planId }) { return { planId, results: {} }; } },
+      kkori: { async fetch(calls, { planId }) {
+        const now = Date.now(); const sec = Math.floor(now / 1000);
+        return { planId, results: Object.fromEntries(calls.map(call => [call.callId, {
+          verification: "verified", subject: call.params.subject, trustRevision: kkoriTrust.revision, verifiedAt: now,
+          anchor: { number: "110", hash: hash("5"), timestampMs: (sec - 5) * 1000, finality: "finalized" }, evidenceHash: hash("6"), latestSequence: "1",
+          attestation: { uid: hash("7"), schemaUid: kkoriTrust.schemaUid, attester: OWNER, recipient: kkoriScope.token,
+            timeSec: sec - 10, expirationTimeSec: sec + 60, revocationTimeSec: revoked ? sec - 1 : 0, revocable: true, refUid: hash("0"),
+            data: { formatVersion: 1, subjectChainId: "91342", token: kkoriScope.token, scopeHash: kkoriScope.scopeHash,
+              windowStart: sec - 140, windowEnd: sec - 20, evaluationStepSec: 60, observedBlockNumber: "100", observedBlockHash: hash("8"),
+              observationFinality: "finalized", policyVersion: kkoriTrust.policyVersion, policyHash: kkoriTrust.policyHash, configHash: kkoriTrust.configHash,
+              engineVersion: kkoriTrust.engineVersion, expectedCount: 2, passCount: 1, warnCount: 1, denyCount: 0, unknownCount: 0,
+              currentRisk: "warn", currentRiskAt: sec - 20, evidenceHash: hash("6"), evidenceURI: "https://fixture.invalid/evidence", sequence: "1" } },
+        }])) };
+      } },
+    } });
+  try {
+    const first = await core.check(giwa.request);
+    equal(first.kkori?.status, "verified", "installed Native/WASM validates dedicated certificate channel");
+    check(first.decision !== "allow", "verified asset warning cannot produce allow");
+    equal(first.kkori.targets[0].certificate.scopeHash, kkoriScope.scopeHash, "installed scope binding");
+    revoked = true;
+    const second = await core.check(giwa.request);
+    equal(second.kkori?.targets[0].reason, "revoked", "manual provider claim cannot override Native revocation check");
+    check(second.kkori.targets[0].certificate === undefined, "unverified certificate cannot supply risk metrics");
+    await passed("installed Kkori public types/exports and real WASM preserve scope, warnings and revocation boundaries");
   } finally { core.dispose(); }
 
   await control("reset", { policy: "optional" });

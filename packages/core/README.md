@@ -102,6 +102,11 @@ RPC; Core retains signature and validity checks. Staging details are examples.
 
 [Scam bundles, data providers, budgets and support limitations](docs/scam-filter.md).
 
+## Optional Kkori asset attestations
+
+[Kkori setup, proof verification, asset scope and signing-time checks](docs/kkori.md).
+Certificates use a separate optional Fact channel and preserve existing policy denies.
+
 ## Bundlers
 
 Serve the package's JS/WASM pair together. Vite production builds emit the assets;
