@@ -233,6 +233,10 @@ pub fn build_router_with_config(state: AppState, config: &ServerConfig) -> Route
             get(market_handlers::get_version),
         )
         .route(
+            "/market/listings/id/:id/versions/:ver/onchain/dispatch-grant",
+            post(crate::onchain_releases::grants::mint),
+        )
+        .route(
             "/market/onchain/queue",
             post(crate::onchain_releases::queue),
         )
@@ -320,6 +324,10 @@ pub fn build_router_with_config(state: AppState, config: &ServerConfig) -> Route
     let scam = crate::scam::router(Arc::new(crate::scam::ScamService::from_env()));
 
     public
+        .route(
+            "/market/onchain/dispatch/:id/:ver/:operation",
+            post(crate::onchain_releases::grants::redeem),
+        )
         .merge(protected)
         .merge(host_api)
         .with_state(state)

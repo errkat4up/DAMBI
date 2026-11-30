@@ -327,6 +327,9 @@ async fn official_hub_versions_require_exact_admin_approval_and_one_dispatch() {
         .await
         .unwrap();
     assert_eq!(preview["state"], "pending");
+    let giwa_request =
+        verify_giwa_dispatch_grant(&http, addr, id, &admin_id, &admin, &author, &operator).await;
+
     let records: Vec<Value> =
         serde_json::from_str(preview["contentJson"].as_str().unwrap()).unwrap();
     assert_eq!(
@@ -626,4 +629,306 @@ async fn official_hub_versions_require_exact_admin_approval_and_one_dispatch() {
         next_view["previousPublication"]["contentJson"],
         preview["contentJson"]
     );
+    // A short grant can be renewed against the frozen dispatch after this
+    // version is superseded, but cannot initiate a fresh submission.
+    let renewed: Value = post("1.0.0", "dispatch-grant", &admin, &giwa_request)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let frozen: Value = http
+        .post(format!(
+            "http://{addr}/market/onchain/dispatch/{id}/1.0.0/approved"
+        ))
+        .header(
+            "X-Registry-Dispatch-Grant",
+            renewed["grant"].as_str().unwrap(),
+        )
+        .header("X-Registry-Operator-Token", &operator)
+        .json(&giwa_request)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(frozen["state"], "finalized");
+    assert_eq!(frozen["dispatchId"], renewed["dispatchId"]);
+}
+
+// Exercise the deployed middleware/SQL boundary in the same isolated fixture as the
+// version/dispatch test. The local-chain release below remains independent from GIWA.
+async fn verify_giwa_dispatch_grant(
+    http: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    id: &str,
+    admin_id: &str,
+    admin: &str,
+    author: &str,
+    operator: &str,
+) -> serde_json::Value {
+    use reqwest::StatusCode;
+    use serde_json::{json, Value};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let target = json!({"chainId":91342,"registry":"0x5a1bbdbbb93260f5a9d2db4043b8f120664620a7","env":"staging"});
+    let endpoint = format!("http://{addr}/market/listings/id/{id}/versions/1.0.0/onchain");
+    let mint = |bearer: &str, req: &Value| {
+        http.post(format!("{endpoint}/dispatch-grant"))
+            .bearer_auth(bearer)
+            .json(req)
+            .send()
+    };
+    let action =
+        |listing: &str, version: &str, op: &str, grant: &str, secret: &str, body: &Value| {
+            http.post(format!(
+                "http://{addr}/market/onchain/dispatch/{listing}/{version}/{op}"
+            ))
+            .header("X-Registry-Dispatch-Grant", grant)
+            .header("X-Registry-Operator-Token", secret)
+            .json(body)
+            .send()
+        };
+    let preview: Value = http
+        .post(format!("{endpoint}/preview"))
+        .bearer_auth(admin)
+        .json(&target)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut req = target.clone();
+    req["contentDigest"] = preview["contentDigest"].clone();
+    assert_eq!(
+        mint(admin, &req).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        mint(author, &req).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut changed = req.clone();
+    changed["chainId"] = json!(1);
+    assert_eq!(
+        mint(admin, &changed).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    http.post(format!("{endpoint}/approve"))
+        .bearer_auth(admin)
+        .json(&req)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let short = issue(
+        admin_id,
+        "release-admin@example.test",
+        TokenType::Access,
+        Some(90),
+    )
+    .unwrap();
+    let response = mint(&short, &req)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let signed: Value = response.json().await.unwrap();
+    let expires = signed["expiresAt"].as_i64().unwrap();
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    assert!(expires > now && expires <= now + 90);
+    let grant = signed["grant"].as_str().unwrap();
+    let remint: Value = mint(admin, &req).await.unwrap().json().await.unwrap();
+    assert_eq!(signed["dispatchId"], remint["dispatchId"]);
+    assert_eq!(
+        http.get(format!("http://{addr}/auth/me"))
+            .bearer_auth(grant)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        action(id, "1.0.0", "approved", admin, operator, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        action(id, "1.0.0", "approved", grant, "", &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for forbidden in ["approve", "preview"] {
+        assert_eq!(
+            action(id, "1.0.0", forbidden, grant, operator, &req)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        action(
+            &Uuid::new_v4().to_string(),
+            "1.0.0",
+            "approved",
+            grant,
+            operator,
+            &req
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        action(id, "2.0.0", "approved", grant, operator, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    changed = req.clone();
+    changed["contentDigest"] = json!(format!("0x{}", "a".repeat(64)));
+    assert_eq!(
+        action(id, "1.0.0", "approved", grant, operator, &changed)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    std::env::set_var("MARKET_ADMIN_EMAILS", "");
+    let downgraded = action(id, "1.0.0", "approved", grant, operator, &req)
+        .await
+        .unwrap()
+        .status();
+    std::env::set_var("MARKET_ADMIN_EMAILS", "release-admin@example.test");
+    assert_eq!(downgraded, StatusCode::FORBIDDEN);
+    let read: Value = action(id, "1.0.0", "approved", grant, operator, &req)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["contentJson"], preview["contentJson"]);
+    assert_eq!(read["grantDispatchId"], signed["dispatchId"]);
+    let mut job = req.clone();
+    job["sequence"] = json!(1);
+    job["intentDigest"] = json!(format!("0x{}", "b".repeat(64)));
+    job["dispatchId"] = json!(Uuid::new_v4());
+    assert_eq!(
+        action(id, "1.0.0", "claim", grant, operator, &job)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    job["dispatchId"] = signed["dispatchId"].clone();
+    let op = || action(id, "1.0.0", "claim", grant, operator, &job);
+    let (first, second) = tokio::join!(op(), op());
+    let a: Value = first
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let b: Value = second
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(a["dispatchGranted"].as_bool().unwrap() ^ b["dispatchGranted"].as_bool().unwrap());
+    job["transactionHash"] = json!(format!(
+        "0x{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    ));
+    job["blockHash"] = json!(format!("0x{}", "3".repeat(64)));
+    job["blockNumber"] = json!(123);
+    let done: Value = action(id, "1.0.0", "fail", grant, operator, &job)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["failedDispatchId"], signed["dispatchId"]);
+    let retry: Value = mint(admin, &req)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(retry["dispatchId"], signed["dispatchId"]);
+    assert_eq!(
+        action(id, "1.0.0", "approved", grant, operator, &req)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        action(id, "1.0.0", "claim", grant, operator, &job)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    job["dispatchId"] = retry["dispatchId"].clone();
+    let retry_grant = retry["grant"].as_str().unwrap();
+    action(id, "1.0.0", "claim", retry_grant, operator, &job)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    job["transactionHash"] = json!(format!(
+        "0x{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    ));
+    let finalized: Value = action(id, "1.0.0", "finalize", retry_grant, operator, &job)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(finalized["transactionHash"], job["transactionHash"]);
+    job["transactionHash"] = json!(format!("0x{}", "5".repeat(64)));
+    assert_eq!(
+        action(id, "1.0.0", "finalize", retry_grant, operator, &job)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    req
 }

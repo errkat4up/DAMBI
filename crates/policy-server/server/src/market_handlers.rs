@@ -1219,8 +1219,12 @@ fn validate_report_req(req: &CreateReportReq) -> Result<(), String> {
 }
 
 pub(crate) async fn require_market_admin(state: &AppState, user: &AuthUser) -> Option<Response> {
+    require_market_admin_id(state, &user.user_id).await
+}
+
+pub(crate) async fn require_market_admin_id(state: &AppState, user_id: &str) -> Option<Response> {
     let admin_emails = std::env::var("MARKET_ADMIN_EMAILS").unwrap_or_default();
-    let current_email = match state.global_db.get_user_by_id(&user.user_id).await {
+    let current_email = match state.global_db.get_user_by_id(user_id).await {
         Ok(Some(row)) => row.email,
         Ok(None) => {
             return Some((StatusCode::FORBIDDEN, "market admin access required").into_response())

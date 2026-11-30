@@ -191,15 +191,15 @@ fn validate_secret_value(raw: &str) -> Result<(), AuthError> {
     Ok(())
 }
 
-fn encoding_key() -> Result<EncodingKey, AuthError> {
+pub(crate) fn encoding_key() -> Result<EncodingKey, AuthError> {
     secret_bytes().map(EncodingKey::from_secret)
 }
 
-fn decoding_key() -> Result<DecodingKey, AuthError> {
+pub(crate) fn decoding_key() -> Result<DecodingKey, AuthError> {
     secret_bytes().map(DecodingKey::from_secret)
 }
 
-fn now_secs() -> Result<i64, AuthError> {
+pub(crate) fn now_secs() -> Result<i64, AuthError> {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
